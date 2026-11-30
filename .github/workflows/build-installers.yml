@@ -1,0 +1,111 @@
+name: Build Installers
+on:
+  push:
+    branches: [main]
+    paths: ['app/**', '.github/workflows/build-installers.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: build-installers, cancel-in-progress: true }
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Install
+        working-directory: app
+        run: npm ci
+      - name: Build installer
+        working-directory: app
+        run: npm run dist:ci
+      - name: Smoke test - Windows input helper starts
+        shell: powershell
+        working-directory: app
+        run: |
+          $src = Get-Content src/lib/input.js -Raw
+          $ps = [regex]::Match($src, 'const PS_SCRIPT = `([\s\S]*?)`;').Groups[1].Value
+          $cs = [regex]::Match($src, 'const CS_SOURCE = String.raw`([\s\S]*?)`;').Groups[1].Value
+          Set-Content -Path "$env:RUNNER_TEMP\cr.ps1" -Value $ps
+          Set-Content -Path "$env:RUNNER_TEMP\cr.cs" -Value $cs
+          Copy-Item assets/crinput.dll "$env:RUNNER_TEMP\cr.dll"
+          $p = New-Object System.Diagnostics.Process
+          $p.StartInfo.FileName = 'powershell.exe'
+          $p.StartInfo.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$env:RUNNER_TEMP\cr.ps1`" `"$env:RUNNER_TEMP\cr.dll`" `"$env:RUNNER_TEMP\cr.cs`""
+          $p.StartInfo.UseShellExecute = $false; $p.StartInfo.RedirectStandardInput = $true; $p.StartInfo.RedirectStandardOutput = $true
+          $p.Start() | Out-Null
+          $first = $p.StandardOutput.ReadLine()
+          Write-Host "Helper said: $first"
+          if ($first -ne 'READY') { throw "Input helper did not start" }
+          $p.StandardInput.WriteLine('M 200 150'); $p.StandardInput.WriteLine('E')
+          Write-Host "Diagnostics: $($p.StandardOutput.ReadLine())"
+          $p.StandardInput.Close(); $p.WaitForExit(5000) | Out-Null
+      - name: Collect
+        shell: bash
+        run: |
+          VER=$(node -p "require('./app/package.json').version")
+          mkdir -p out && cp "app/dist/CarbonRemote-Setup-$VER.exe" out/CarbonRemote-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: win, path: out/ }
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Install
+        working-directory: app
+        run: npm ci
+      - name: Build Mac app (universal - Apple Silicon and Intel)
+        working-directory: app
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+        run: npx electron-builder --mac dir --universal --publish never -c.mac.identity=null
+      - name: Sign (ad-hoc), verify and make disk image
+        working-directory: app
+        run: |
+          APP=$(find dist -maxdepth 2 -name "Carbon Remote.app" | head -1)
+          echo "App: $APP"
+          lipo -archs "$APP/Contents/MacOS/Carbon Remote"
+          lipo -archs "$APP/Contents/MacOS/Carbon Remote" | grep -q arm64
+          lipo -archs "$APP/Contents/MacOS/Carbon Remote" | grep -q x86_64
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP" && echo "Signature OK"
+          mkdir -p dmgroot && ditto "$APP" "dmgroot/Carbon Remote.app" && ln -s /Applications dmgroot/Applications
+          mkdir -p ../out
+          hdiutil create -volname "Carbon Remote" -srcfolder dmgroot -ov -format UDZO ../out/CarbonRemote-mac-universal.dmg
+          # prove the disk image opens and the app inside is launchable
+          hdiutil attach ../out/CarbonRemote-mac-universal.dmg -mountpoint /tmp/crmnt -nobrowse
+          lipo -archs "/tmp/crmnt/Carbon Remote.app/Contents/MacOS/Carbon Remote"
+          ls -la "/tmp/crmnt/Carbon Remote.app/Contents/MacOS/"
+          hdiutil detach /tmp/crmnt
+          ls -la ../out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-universal
+          path: out/
+
+  release:
+    needs: [windows, mac]
+    if: ${{ !cancelled() && needs.windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - name: Publish GitHub release (fast public downloads)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(node -p "require('./app/package.json').version")
+          TAG="v$VER"
+          mkdir -p dist
+          cp artifacts/win/CarbonRemote-Setup.exe dist/CarbonRemote-Setup.exe
+          if [ -f artifacts/mac-universal/CarbonRemote-mac-universal.dmg ]; then cp artifacts/mac-universal/CarbonRemote-mac-universal.dmg dist/CarbonRemote-Mac.dmg; fi
+          ls -la dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "Carbon Remote $VER" --notes "Download Carbon Remote from https://carbonbasedai.com/carbon-remote/" --latest
+          fi
