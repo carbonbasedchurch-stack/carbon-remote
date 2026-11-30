@@ -46,6 +46,30 @@
   }
   $('sideHelp').onclick = () => startHelpLink();
 
+  // ---------------- UPDATES ----------------
+  function updText(u) {
+    if (!u) return 'Automatic updates work in the installed app.';
+    return { idle: 'Not checked yet.', checking: 'Checking for updates…', latest: `You have the latest version (${esc(st.version)}).`,
+      available: isMac ? `Version ${esc(u.version)} is available.` : `Version ${esc(u.version)} found. Getting it ready…`,
+      downloading: `Downloading version ${esc(u.version)}… ${u.progress || 0}%`, ready: `Version ${esc(u.version)} is ready to install.`,
+      installing: 'Installing the update…', error: 'Could not check for updates right now. It will try again later.' }[u.status] || '';
+  }
+  function updBanner() {
+    const box = $('updSlot'); if (!box) return;
+    const u = st.update;
+    const show = u && (u.status === 'ready' || (isMac && u.status === 'available'));
+    box.innerHTML = show ? `<div class="banner info" style="justify-content:space-between;flex-wrap:wrap">
+      <span style="display:flex;gap:10px;align-items:center">${icon('sparkle')} A new version of Carbon Remote (${esc(u.version)}) is ready.</span>
+      <button class="btn primary sm" id="updNow">${isMac ? icon('download') + 'Download Update' : icon('refresh') + 'Restart To Update'}</button></div>` : '';
+    if ($('updNow')) $('updNow').onclick = doUpdate;
+  }
+  async function doUpdate() {
+    const r = await cr.call('update:install');
+    if (r && r.error) toast(r.error, 5000);
+    else if (isMac) toast('Downloading the new version. Open it and drag Carbon Remote to Applications to replace the old one.', 7000);
+    else toast('Updating… Carbon Remote will open again in a moment.', 5000);
+  }
+
   // ---------------- QUICK HELP LINK (helper side) ----------------
   let helpTimer = null;
   async function startHelpLink() {
@@ -54,7 +78,7 @@
     const r = await cr.call('help:create');
     if (!r.ok) return toast(r.error || 'Could not make a help link.', 5000);
     st.helpInvite = { code: r.code, link: r.link, expires: r.expires };
-    helpCard(); const c = $('helpCard'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    helpCard(); updBanner(); const c = $('helpCard'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
   function helpCard() {
     const box = $('helpSlot'); if (!box) return;
@@ -181,6 +205,7 @@
         <button class="qa" id="qaGet"><div class="qi c3">${icon('lifebuoy')}</div><div><b>Get Help</b><small>Got a help code from someone? Enter it here.</small></div></button>
         <button class="qa" id="qaConnect"><div class="qi c2">${icon('link')}</div><div><b>Connect To A Computer</b><small>Use a Partner ID and access code or password.</small></div></button>
       </div>
+      <div id="updSlot"></div>
       <div id="helpSlot"></div>
       <div class="duo">
         <section class="card">
@@ -387,7 +412,9 @@
         <div class="setting"><div><b>Test Remote Control</b><small>Checks that this computer can be controlled remotely. Your mouse pointer will move a little by itself for a moment.</small></div>
           <div style="display:flex;gap:6px;align-items:center"><span id="testRes" class="muted"></span><button class="btn" id="selfTest">Run Test</button></div></div>
         <div class="setting"><div><b>Troubleshooting Logs</b><small>If Carbon Based AI support asks for logs, open this folder and send the file inside.</small></div><button class="btn" id="openLogs">Open Log Folder</button></div>
-        <div class="setting"><div><b>Version</b><small>Carbon Remote ${esc(st.version)} · ${esc(st.platform)}</small></div></div>
+        <div class="setting"><div><b>Automatic Updates</b><small>${isMac ? 'Checks for new versions and tells you when one is ready to download.' : 'New versions download in the background and install when you restart Carbon Remote (or by themselves when nobody is using it).'}</small></div>${sw('autoUpdate', s.autoUpdate !== false)}</div>
+        <div class="setting"><div><b>Version ${esc(st.version)}</b><small id="updStatus">${updText(st.update)}</small></div>
+          <div style="display:flex;gap:6px">${st.update && (st.update.status === 'ready' || (isMac && st.update.status === 'available')) ? `<button class="btn primary" id="updInstall">${isMac ? 'Download Update' : 'Restart To Update'}</button>` : ''}<button class="btn" id="updCheck">Check For Updates</button></div></div>
       </section></div>`;
   }
   async function setPassword() {
@@ -446,6 +473,8 @@
     });
     if ($('setPw')) $('setPw').onclick = setPassword;
     document.querySelectorAll('main [data-theme-set]').forEach(b => b.onclick = async () => { st.theme = b.dataset.themeSet; applyTheme(st.theme); await cr.call('ui:theme', { theme: st.theme }); foot(); render(); });
+    if ($('updCheck')) $('updCheck').onclick = async () => { $('updCheck').disabled = true; $('updStatus').textContent = 'Checking for updates…'; await cr.call('update:check'); };
+    if ($('updInstall')) $('updInstall').onclick = doUpdate;
     if ($('showWelcome')) $('showWelcome').onclick = welcome;
     if ($('openLogs')) $('openLogs').onclick = () => cr.call('logs:open');
     if ($('selfTest')) $('selfTest').onclick = async () => {
@@ -476,6 +505,7 @@
   cr.on('state', ns => {
     const prev = st; st = ns; foot();
     if (JSON.stringify(prev.helpInvite) !== JSON.stringify(st.helpInvite)) helpCard();
+    if (JSON.stringify(prev.update) !== JSON.stringify(st.update)) updBanner();
     if (st.pendingHelpCode && !helpModalOpen) getHelpModal(st.pendingHelpCode);
     if (view === 'home') {
       if (prev.online !== st.online || prev.deviceName !== st.deviceName || prev.deviceId !== st.deviceId || prev.accessCode !== st.accessCode || !!prev.user !== !!st.user ||
