@@ -1,0 +1,82 @@
+{
+  "name": "carbon-remote",
+  "version": "1.2.0",
+  "description": "Carbon Remote \u2014 secure remote desktop by Carbon Based AI",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "start:b": "electron . --profile=b",
+    "dist:win": "electron-builder --win dir --x64 && node build/make-installer.mjs",
+    "dist:mac": "electron-builder --mac dmg --publish never -c.mac.identity=-",
+    "dist:ci": "electron-builder --win nsis --x64 --publish never -c.win.signAndEditExecutable=true"
+  },
+  "author": "Carbon Based AI <thecarbonbasedai@gmail.com>",
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8",
+    "resedit": "^2.0.3"
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
+  },
+  "productName": "Carbon Remote",
+  "homepage": "https://carbonbasedai.com",
+  "build": {
+    "appId": "com.carbonbasedai.remote",
+    "productName": "Carbon Remote",
+    "copyright": "\u00a9 2026 Carbon Based AI",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json",
+      "!**/*.map"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "CarbonRemote-Setup-${version}.exe",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Carbon Remote",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg"
+        }
+      ],
+      "icon": "build/icon-mac.png",
+      "category": "public.app-category.utilities",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "CarbonRemote-${version}-mac-${arch}.${ext}",
+      "darkModeSupport": true
+    },
+    "dmg": {
+      "title": "Carbon Remote",
+      "artifactName": "CarbonRemote-${version}-mac-${arch}.${ext}"
+    }
+  }
+}
