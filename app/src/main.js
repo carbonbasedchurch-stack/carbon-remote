@@ -14,6 +14,7 @@ const Config = require('./lib/config');
 const Signaling = require('./lib/signaling');
 const createInput = require('./lib/input');
 const fsops = require('./lib/fsops');
+const Updater = require('./lib/updater');
 
 const VERSION = require('../package.json').version;
 const ASSETS = path.join(__dirname, '..', 'assets');
@@ -22,7 +23,7 @@ const startHidden = process.argv.includes('--hidden');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('force-fieldtrials', 'WebRTC-Video-DiscardPacketsWithUnknownSsrc/Enabled/');
 
-let cfg, sig, input, tray, mainWin = null, quitting = false;
+let cfg, sig, input, tray, mainWin = null, quitting = false, updater = null;
 let accessCode = null, badCodeCount = 0;
 const sessions = new Map();       // sessionId -> session
 const pendingConnects = new Map(); // requestId -> { resolve, timer, deviceId, name }
@@ -58,6 +59,7 @@ function getState() {
     hasUnattendedPassword: !!cfg.getSecret('unattendedKey'),
     trusted: cfg.get('trusted'), recent: cfg.get('recent'),
     activeSessions: [...sessions.values()].map(s => ({ id: s.id, role: s.role, peer: s.peer, start: s.start })),
+    update: updater ? updater.state : null,
     test: !!process.env.CR_TEST, helpInvite, pendingHelpCode, theme: cfg.get('theme') || 'system', welcomed: !!cfg.get('welcomed'),
   };
 }
@@ -447,6 +449,12 @@ const handlers = {
     else clipboard.writeText(via === 'message' ? text : helpInvite.link);
     return { ok: true, text };
   },
+  'update:check': () => updater.check({ auto: true }),
+  'update:install': () => {
+    if (sessions.size) return { ok: false, error: 'Finish the remote session first, then update.' };
+    if (!updater.install()) return { ok: process.platform === 'darwin', opened: process.platform === 'darwin' };
+    cfg.set('startHiddenOnce', !(mainWin && mainWin.isVisible())); quitting = true; setTimeout(() => app.quit(), 400); return { ok: true };
+  },
   'ui:welcomed': () => { cfg.set('welcomed', true); return { ok: true }; },
   'ui:theme': ({ theme }) => { const t = ['light', 'dark', 'system'].includes(theme) ? theme : 'system'; cfg.set('theme', t); nativeTheme.themeSource = t; return { ok: true }; },
   'auth:login': async ({ email, password, name, register }) => {
@@ -458,7 +466,7 @@ const handlers = {
   },
   'auth:logout': () => { sig.send({ type: 'unlink' }); cfg.setSecret('token', null); cfg.set('user', null); pushState(); return { ok: true }; },
   'settings:set': ({ key, value }) => {
-    const allowed = ['unattended', 'allowMyAccount', 'allowFileTransfer', 'allowControl', 'syncClipboard', 'startWithWindows', 'rotateCodeAfterSession'];
+    const allowed = ['autoUpdate', 'unattended', 'allowMyAccount', 'allowFileTransfer', 'allowControl', 'syncClipboard', 'startWithWindows', 'rotateCodeAfterSession'];
     if (!allowed.includes(key)) return { ok: false };
     if (key === 'unattended' && value && !cfg.getSecret('unattendedKey')) return { ok: false, error: 'Set an unattended access password first.' };
     cfg.setSetting(key, !!value);
@@ -607,6 +615,32 @@ function injectEvent(ev, d) {
   }
 }
 
+// ---------------- automatic updates ----------------
+function setupUpdates() {
+  updater = new Updater(VERSION, (...a) => console.log(...a));
+  let notified = false;
+  updater.on('state', st => {
+    pushState(); updateTray();
+    if (st.status === 'ready' && !notified) {
+      notified = true;
+      if (Notification.isSupported()) { const n = new Notification({ title: 'Carbon Remote Update Ready', body: `Version ${st.version} is ready. Click here to restart and update.` }); n.on('click', () => handlers['update:install']()); n.show(); }
+      idleInstall();
+    }
+  });
+  const run = () => { if (cfg.get('settings').autoUpdate !== false) updater.check({ auto: true }); };
+  setTimeout(run, 20e3);
+  setInterval(run, 6 * 3600e3);
+  setInterval(idleInstall, 10 * 60e3);
+}
+// Computers left running unattended update themselves when nobody is using Carbon Remote.
+function idleInstall() {
+  if (!updater || updater.state.status !== 'ready' || process.platform !== 'win32') return;
+  if (sessions.size || incoming.size || (mainWin && mainWin.isVisible() && mainWin.isFocused())) return;
+  if (mainWin && mainWin.isVisible()) return;
+  console.log('[update] installing while idle', updater.state.version);
+  if (updater.install()) { cfg.set('startHiddenOnce', true); quitting = true; setTimeout(() => app.quit(), 400); }
+}
+
 // ---------------- windows & tray ----------------
 function showMain() {
   if (mainWin && !mainWin.isDestroyed()) { mainWin.show(); mainWin.focus(); return; }
@@ -629,6 +663,7 @@ function updateTray() {
     { label: serverOnline ? 'Status: Ready To Connect' : 'Status: Offline', enabled: false },
     { type: 'separator' },
     { label: 'Open Carbon Remote', click: showMain },
+    ...(updater && updater.state.status === 'ready' ? [{ label: `Restart To Update (${updater.state.version})`, click: () => handlers['update:install']() }] : []),
     ...(hs ? [{ label: `End Remote Session (${hs.peer.user || hs.peer.name})`, click: () => endSession(hs.id, 'host-ended') }] : []),
     { type: 'separator' },
     { label: 'Quit', click: () => { quitting = true; app.quit(); } },
@@ -686,7 +721,9 @@ app.whenReady().then(() => {
   updateTray();
   startSignaling();
   applyLoginItem();
-  if (!startHidden || pendingHelpCode) showMain();
+  setupUpdates();
+  const hiddenAfterUpdate = !!cfg.get('startHiddenOnce'); if (hiddenAfterUpdate) cfg.set('startHiddenOnce', false);
+  if ((!startHidden && !hiddenAfterUpdate) || pendingHelpCode) showMain();
   // Windows: pre-warm the input helper so the first click in a session is instant
   if (process.platform === 'win32') setTimeout(() => input.start(), 3000);
   // keep free-tier servers awake while the app is running
