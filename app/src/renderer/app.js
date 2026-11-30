@@ -10,7 +10,12 @@
     const [ic, label] = NAV[a.dataset.view]; a.innerHTML = icon(ic) + label; a.tabIndex = 0;
     a.onclick = () => go(a.dataset.view); a.onkeydown = e => { if (e.key === 'Enter') go(a.dataset.view); };
   });
-  function go(v) { view = v; document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('active', a.dataset.view === v)); render(); }
+  function go(v) { view = v; $('main').scrollTop = 0; document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('active', a.dataset.view === v)); render(); }
+  const applyTheme = t => { document.documentElement.dataset.theme = t || 'system'; };
+  applyTheme(st.theme);
+  const isMac = st.platform === 'darwin';
+  const firstName = () => (st.user && st.user.name ? st.user.name.split(' ')[0] : '');
+  const greet = () => { const h = new Date().getHours(); return h < 12 ? 'Good Morning' : h < 18 ? 'Good Afternoon' : 'Good Evening'; };
 
   function promptBox({ title, label, value = '', type = 'text', ok = 'Save', hint = '' }) {
     return new Promise(res => {
@@ -29,12 +34,131 @@
     let b = document.getElementById('statusbar');
     if (!b) { b = document.createElement('div'); b.id = 'statusbar'; document.querySelector('.app').appendChild(b); }
     const live = st.activeSessions.length;
-    b.innerHTML = `<span class="dot ${st.online ? 'on' : ''}"></span>${st.online ? (live ? `In a remote session (${live})` : 'Ready To Connect (Secure Connection)') : 'Not Ready — Connecting To The Carbon Remote Server…'}`;
+    b.innerHTML = `<span class="dot ${st.online ? 'on' : ''}"></span>${st.online ? (live ? `In A Remote Session (${live})` : 'Ready To Connect · Secure Connection') : 'Connecting To The Carbon Remote Server…'}<span class="sp">End-to-end encrypted · v${esc(st.version)}</span>`;
   }
   function foot() {
     statusBar();
-    $('foot').innerHTML = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><span class="dot ${st.online ? 'on' : ''}"></span><b>${st.online ? 'Ready To Connect' : 'Connecting To Server…'}</b></div>
-      ${st.user ? `Signed in as ${esc(st.user.name)}` : 'Not signed in'}<br>Version ${esc(st.version)}`;
+    $('foot').innerHTML = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:2px"><span class="dot ${st.online ? 'on' : ''}"></span><b>${st.online ? 'Ready To Connect' : 'Connecting…'}</b></div>
+      ${st.user ? `Signed in as ${esc(st.user.name)}` : 'Not signed in'}
+      <div class="theme-row" role="radiogroup" aria-label="Appearance">${[['light', 'sun', 'Light'], ['system', 'auto', 'Match My Computer'], ['dark', 'moon', 'Dark']].map(([t, ic, l]) =>
+        `<button data-theme-set="${t}" class="${(st.theme || 'system') === t ? 'on' : ''}" title="${l}" aria-label="${l}" role="radio" aria-checked="${(st.theme || 'system') === t}">${icon(ic)}</button>`).join('')}</div>`;
+    document.querySelectorAll('[data-theme-set]').forEach(b => b.onclick = async () => { st.theme = b.dataset.themeSet; applyTheme(st.theme); await cr.call('ui:theme', { theme: st.theme }); foot(); });
+  }
+  $('sideHelp').onclick = () => startHelpLink();
+
+  // ---------------- QUICK HELP LINK (helper side) ----------------
+  let helpTimer = null;
+  async function startHelpLink() {
+    if (view !== 'home') go('home');
+    if (!st.online) return toast('Waiting for the internet connection…');
+    const r = await cr.call('help:create');
+    if (!r.ok) return toast(r.error || 'Could not make a help link.', 5000);
+    st.helpInvite = { code: r.code, link: r.link, expires: r.expires };
+    helpCard(); const c = $('helpCard'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  function helpCard() {
+    const box = $('helpSlot'); if (!box) return;
+    clearInterval(helpTimer);
+    const h = st.helpInvite;
+    if (!h) { box.innerHTML = ''; return; }
+    const code = h.code.replace(/(\d{3})(\d{3})/, '$1 $2');
+    box.innerHTML = `<section class="card helpcard" id="helpCard" style="margin-bottom:18px"><div class="hl-grid">
+      <div class="hl-code"><small>Help Code</small><b>${code}</b></div>
+      <div><h2><span class="hi">${icon('sparkle')}</span>Your Help Link Is Ready</h2>
+        <p class="hint" style="margin:6px 0 0">Send this to the person you want to help. When they open it on their computer and click <b>Allow</b>, you connect automatically.</p>
+        <div class="hl-link"><span>${esc(h.link)}</span><button class="btn sm primary" id="hlCopy">${icon('copy')}Copy Link</button></div>
+        <div class="hl-acts"><button class="btn sm" id="hlMsg">${icon('message')}Copy Message</button><button class="btn sm" id="hlMail">${icon('mail')}Email It</button>
+          <button class="btn sm" id="hlCancel">${icon('x')}Cancel Link</button></div>
+        <div class="waiting" style="margin-top:14px"><span class="spin"></span><span>Waiting for them to open it · expires in <span id="hlLeft"></span></span></div>
+      </div></div></section>`;
+    $('hlCopy').onclick = async () => { await cr.call('help:share', { via: 'copy' }); toast('Help link copied. Paste it in a text or email.'); };
+    $('hlMsg').onclick = async () => { await cr.call('help:share', { via: 'message' }); toast('Message copied, ready to paste.'); };
+    $('hlMail').onclick = () => cr.call('help:share', { via: 'email' });
+    $('hlCancel').onclick = async () => { await cr.call('help:cancel'); st.helpInvite = null; helpCard(); };
+    const tick = () => { const ms = h.expires - Date.now(); if (ms <= 0) { cr.call('help:cancel'); st.helpInvite = null; return helpCard(); } if ($('hlLeft')) $('hlLeft').textContent = fmtDur(ms); };
+    tick(); helpTimer = setInterval(tick, 1000);
+  }
+  cr.on('help-progress', p => {
+    if (p.stage === 'connecting') toast(`${p.name} said yes. Connecting…`, 4000);
+    if (p.stage === 'connected') toast(`Connected to ${p.name}`, 3000);
+    if (p.stage === 'failed') toast(p.error || 'Could not connect.', 6000);
+  });
+
+  // ---------------- GET HELP (person who needs help) ----------------
+  let helpModalOpen = false;
+  function getHelpModal(prefill = '') {
+    if (helpModalOpen) return; helpModalOpen = true;
+    const back = document.createElement('div'); back.className = 'modal-back';
+    const close = () => { back.remove(); helpModalOpen = false; };
+    const step1 = () => {
+      back.innerHTML = `<form class="modal" role="dialog" aria-modal="true" aria-labelledby="ghT"><h3 id="ghT">Get Help From Someone</h3>
+        <p class="hint" style="margin:0">Type the 6-digit help code the other person sent you.</p>
+        <div class="codein">${[0, 1, 2].map(i => `<input inputmode="numeric" maxlength="1" aria-label="Digit ${i + 1}">`).join('')}<span class="gap"></span>${[3, 4, 5].map(i => `<input inputmode="numeric" maxlength="1" aria-label="Digit ${i + 1}">`).join('')}</div>
+        <div class="err" id="ghErr" role="alert" style="text-align:center"></div>
+        <div class="actions"><button type="button" class="btn" data-x>Cancel</button><button class="btn primary" id="ghGo">Continue ${icon('arrowRight')}</button></div></form>`;
+      const ins = [...back.querySelectorAll('.codein input')];
+      const fill = v => { const d = String(v).replace(/\D/g, '').slice(0, 6); ins.forEach((x, i) => x.value = d[i] || ''); (ins[Math.min(d.length, 5)]).focus(); };
+      ins.forEach((x, i) => {
+        x.oninput = () => { const d = x.value.replace(/\D/g, ''); if (d.length > 1) return fill(ins.slice(0, i).map(y => y.value).join('') + d); x.value = d; if (d && ins[i + 1]) ins[i + 1].focus(); };
+        x.onkeydown = e => { if (e.key === 'Backspace' && !x.value && ins[i - 1]) ins[i - 1].focus(); };
+        x.onpaste = e => { e.preventDefault(); fill((e.clipboardData || {}).getData ? e.clipboardData.getData('text') : ''); };
+      });
+      back.querySelector('[data-x]').onclick = close;
+      back.querySelector('form').onsubmit = async e => {
+        e.preventDefault(); const code = ins.map(x => x.value).join('');
+        if (code.length !== 6) return ($('ghErr').textContent = 'Enter all 6 digits.');
+        $('ghGo').disabled = true; $('ghErr').textContent = '';
+        const r = await cr.call('help:check', { code });
+        if (!r.ok) { $('ghGo').disabled = false; $('ghErr').textContent = r.error; return; }
+        step2(code, r.helper);
+      };
+      if (prefill) fill(prefill); else ins[0].focus();
+    };
+    const step2 = (code, h) => {
+      const who = h.user || h.name;
+      back.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="ghT2"><h3 id="ghT2">Allow ${esc(who)} To Help You?</h3>
+        <div class="who"><div class="av">${esc(who.charAt(0).toUpperCase())}</div><div><b>${esc(who)}</b><br><small class="muted">${esc(h.name)} · ID ${fmtId(h.deviceId)}</small></div></div>
+        <p class="hint">They will see your screen and can use your mouse and keyboard. A bar at the top of your screen shows they're connected, and you can end it any time.</p>
+        <div class="err" id="ghErr2" role="alert"></div>
+        <div class="actions"><button class="btn" data-x>Don't Allow</button><button class="btn primary" id="ghAllow">${icon('check')}Allow</button></div></div>`;
+      back.querySelector('[data-x]').onclick = close;
+      $('ghAllow').onclick = async () => {
+        $('ghAllow').disabled = true;
+        const r = await cr.call('help:allow', { code });
+        if (!r.ok) { $('ghAllow').disabled = false; $('ghErr2').textContent = r.error; return; }
+        back.innerHTML = `<div class="modal" role="dialog" aria-modal="true" style="text-align:center"><div class="spin" style="width:42px;height:42px;margin:6px auto 14px;border-width:4px"></div>
+          <h3>${esc(who)} Is Connecting…</h3><p class="hint">You can keep using your computer. This window closes by itself.</p></div>`;
+        setTimeout(close, 6000);
+      };
+    };
+    document.body.appendChild(back); step1();
+  }
+  cr.on('help-code', code => getHelpModal(code));
+
+  // ---------------- WELCOME / GREETING PAGE ----------------
+  function welcome() {
+    if ($('welcome')) return;
+    const w = document.createElement('div'); w.id = 'welcome';
+    w.innerHTML = `<div class="wel"><img class="logo" src="../../assets/logo.svg" alt="Carbon Remote">
+      <h1>Welcome To <span>Carbon Remote</span></h1>
+      <p class="lead">Help someone with their computer, or reach your own, from anywhere. What would you like to do first?</p>
+      <div class="choices">
+        <button class="choice" data-w="gethelp"><div class="qi c3">${icon('lifebuoy')}</div><b>I Need Help</b><small>Someone sent me a help link or code and I want them to help me.</small></button>
+        <button class="choice" data-w="helplink"><div class="qi c1">${icon('handshake')}</div><b>I Want To Help Someone</b><small>Send a one-click help link. No IDs or codes to read over the phone.</small></button>
+        <button class="choice" data-w="mine"><div class="qi c2">${icon('devices')}</div><b>Reach My Own Computers</b><small>Sign in on each computer to see them all and connect with one click.</small></button>
+      </div>
+      <button class="btn ghost skip" data-w="home">Skip, Take Me Home ${icon('arrowRight')}</button>
+      <div class="trust"><span>${icon('lock')} End-to-end encrypted</span><span>${icon('shield')} Nothing happens without your OK</span><span>${icon('bolt')} Free to use</span></div></div>`;
+    w.addEventListener('click', e => {
+      const b = e.target.closest('[data-w]'); if (!b) return;
+      w.remove(); cr.call('ui:welcomed'); st.welcomed = true;
+      const a = b.dataset.w;
+      if (a === 'gethelp') { go('home'); getHelpModal(); }
+      else if (a === 'helplink') { go('home'); startHelpLink(); }
+      else if (a === 'mine') go(st.user ? 'devices' : 'account');
+      else go('home');
+    });
+    document.body.appendChild(w); w.querySelector('.choice').focus();
   }
 
   async function loadDevices() {
@@ -46,36 +170,43 @@
   // ---------------- HOME ----------------
   function homeHtml() {
     const live = st.activeSessions.find(s => s.role === 'host');
+    const name = firstName();
     return `
+      <div class="hello"><div><h1>${greet()}${name ? ', ' + esc(name) : ''}</h1>
+        <p class="lead">${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })} · What would you like to do today?</p></div>
+        <span class="status-chip"><span class="dot ${st.online ? 'on' : ''}"></span>${st.online ? 'Ready To Connect' : 'Connecting…'}</span></div>
       ${live ? `<div class="banner live">${icon('shield')} ${esc(live.peer.user || live.peer.name)} is connected to this computer right now. Use the red bar at the top of your screen to end it.</div>` : ''}
-      <div class="tv">
-        <section class="tv-col">
-          ${st.platform === 'darwin' ? `<h2 class="tv-h">This Mac</h2>
-          <p class="hint">This Mac can see and control Windows computers. Use <b>Control Remote Computer</b> on the right to connect.</p>
-          <div class="tv-field"><label>Your ID</label><div class="tv-val" id="myId">${fmtId(st.deviceId)}</div><button class="icon-btn" id="copyId" title="Copy ID" aria-label="Copy ID">${icon('copy')}</button></div>
-          <p class="hint" style="margin-top:14px">Letting other people control this Mac is coming in a future update.</p>
-          <span id="myName" hidden></span><span id="myCode" hidden></span><button id="renameMe" hidden></button><button id="newCode" hidden></button><button id="copyCode" hidden></button><button id="goUnattended" hidden></button>
-          ` : `<h2 class="tv-h">Allow Remote Control</h2>
-          <p class="hint">Tell your partner the following ID and access code if you would like to allow remote control of <b id="myName">${esc(st.deviceName)}</b> <button class="link" id="renameMe">Rename</button></p>
-          <div class="tv-field"><label>Your ID</label><div class="tv-val" id="myId">${fmtId(st.deviceId)}</div><button class="icon-btn" id="copyId" title="Copy ID" aria-label="Copy ID">${icon('copy')}</button></div>
-          <div class="tv-field"><label>Access Code</label><div class="tv-val" id="myCode">${esc(st.accessCode)}</div>
+      <div class="quick">
+        <button class="qa" id="qaHelp"><div class="qi c1">${icon('handshake')}</div><div><b>Send A Help Link</b><small>They click your link and you're connected. No IDs to read out.</small></div><span class="pill new">New</span></button>
+        <button class="qa" id="qaGet"><div class="qi c3">${icon('lifebuoy')}</div><div><b>Get Help</b><small>Got a help code from someone? Enter it here.</small></div></button>
+        <button class="qa" id="qaConnect"><div class="qi c2">${icon('link')}</div><div><b>Connect To A Computer</b><small>Use a Partner ID and access code or password.</small></div></button>
+      </div>
+      <div id="helpSlot"></div>
+      <div class="duo">
+        <section class="card">
+          <div class="head"><h2><span class="hi">${icon(isMac ? 'monitor' : 'shield')}</span>${isMac ? 'This Mac' : 'Allow Remote Control'}</h2>
+            <span class="muted" style="font-size:13px"><span id="myName">${esc(st.deviceName)}</span> · <button class="link" id="renameMe">Rename</button></span></div>
+          <div class="idbox"><div><label>Your ID</label><div class="val" id="myId">${fmtId(st.deviceId)}</div></div>
+            <button class="icon-btn" id="copyId" title="Copy ID" aria-label="Copy ID">${icon('copy')}</button></div>
+          ${isMac ? `<p class="hint">This Mac can see and control Windows computers. Letting others control this Mac is coming in a future update.</p>
+            <span id="myCode" hidden></span><button id="newCode" hidden></button><button id="copyCode" hidden></button><button id="goUnattended" hidden></button>`
+          : `<div class="idbox code"><div><label>Access Code</label><div class="val" id="myCode">${esc(st.accessCode)}</div></div>
             <button class="icon-btn" id="newCode" title="Make A New Code" aria-label="Make a new code">${icon('refresh')}</button><button class="icon-btn" id="copyCode" title="Copy Access Code" aria-label="Copy access code">${icon('copy')}</button></div>
-          <div class="tv-sep"></div>
-          <h3 class="tv-h3">Unattended Access</h3>
-          <div class="tv-check"><span class="ck ${st.settings.startWithWindows ? 'on' : ''}">${st.settings.startWithWindows ? '✓' : ''}</span>Start Carbon Remote with Windows</div>
-          <div class="tv-check"><span class="ck ${st.settings.unattended ? 'on' : ''}">${st.settings.unattended ? '✓' : ''}</span>${st.settings.unattended ? 'Unattended access is on' : 'Grant easy access to this computer'} <button class="link" id="goUnattended">${st.settings.unattended ? 'Manage' : 'Set Up'}</button></div>`}
+          <p class="hint" style="margin:4px 0 10px">Give your ID and code to someone you trust so they can connect. The code changes after every session.</p>
+          <div class="ua"><div><b>Unattended Access</b><br><small class="muted">${st.settings.unattended ? 'On · reachable with your password' : 'Off · reach this computer when nobody is here'}</small></div>
+            <button class="btn sm" id="goUnattended">${st.settings.unattended ? 'Manage' : 'Set Up'}</button></div>`}
         </section>
-        <section class="tv-col">
-          <h2 class="tv-h">Control Remote Computer</h2>
+        <section class="card" id="connCard">
+          <div class="head"><h2><span class="hi">${icon('link')}</span>Control Remote Computer</h2></div>
           <form id="connForm">
             <label class="field" for="cId">Partner ID</label>
             <input class="input big-input" id="cId" inputmode="numeric" placeholder="Enter partner ID" autocomplete="off" list="recentIds">
             <datalist id="recentIds">${st.recent.map(r => `<option value="${fmtId(r.deviceId)}">${esc(r.name)}</option>`).join('')}</datalist>
-            <div class="tv-radios" role="radiogroup" aria-label="Connection type">
-              <label><input type="radio" name="ctype" value="control" ${connType === 'control' ? 'checked' : ''}> Remote Control</label>
-              <label><input type="radio" name="ctype" value="files" ${connType === 'files' ? 'checked' : ''}> File Transfer</label>
+            <div class="ctype" role="radiogroup" aria-label="Connection type">
+              <label><input type="radio" name="ctype" value="control" ${connType === 'control' ? 'checked' : ''}>${icon('mouse')} Remote Control</label>
+              <label><input type="radio" name="ctype" value="files" ${connType === 'files' ? 'checked' : ''}>${icon('folder')} File Transfer</label>
             </div>
-            <div class="seg" role="tablist"><button type="button" data-m="code" class="${connMode === 'code' ? 'on' : ''}">Access Code</button><button type="button" data-m="password" class="${connMode === 'password' ? 'on' : ''}">Unattended Password</button><button type="button" data-m="account" class="${connMode === 'account' ? 'on' : ''}">My Computer</button></div>
+            <div class="seg" role="tablist"><button type="button" data-m="code" class="${connMode === 'code' ? 'on' : ''}">Access Code</button><button type="button" data-m="password" class="${connMode === 'password' ? 'on' : ''}">Password</button><button type="button" data-m="account" class="${connMode === 'account' ? 'on' : ''}">My Computer</button></div>
             <div class="form-row" id="secretRow"><input class="input big-input" id="cSecret" autocomplete="off"></div>
             <div style="display:flex;gap:10px;align-items:center" id="connActs"></div>
             <div class="err" id="connErr" role="alert"></div>
@@ -83,11 +214,10 @@
         </section>
       </div>
       <div class="grid2" style="margin-top:18px">
-        <section class="card"><div class="head"><h2>${icon('signal')} Active Sessions</h2></div><div class="list" id="sessList"></div></section>
-        <section class="card"><div class="head"><h2>${icon('history')} Recent Connections</h2></div><div class="list" id="recentList"></div></section>
+        <section class="card"><div class="head"><h2><span class="hi">${icon('signal')}</span>Active Sessions</h2></div><div class="list" id="sessList"></div></section>
+        <section class="card"><div class="head"><h2><span class="hi">${icon('history')}</span>Recent Connections</h2></div><div class="list" id="recentList"></div></section>
       </div>
-      <section class="card" style="margin-top:18px"><div class="head"><h2>${icon('devices')} My Online Computers</h2><button class="btn sm" id="toDevices">See All Devices</button></div><div class="list" id="onlineList"></div></section>
-      <div style="height:44px"></div>`;
+      <section class="card" style="margin-top:18px"><div class="head"><h2><span class="hi">${icon('devices')}</span>My Online Computers</h2><button class="btn sm" id="toDevices">See All Devices</button></div><div class="list" id="onlineList"></div></section>`;
   }
   function setConnMode(m) {
     connMode = m;
@@ -122,6 +252,10 @@
     $('copyCode').onclick = () => { navigator.clipboard.writeText(st.accessCode); toast('Access code copied'); };
     $('newCode').onclick = () => cr.call('code:refresh');
     $('toDevices').onclick = () => go('devices');
+    $('qaHelp').onclick = () => startHelpLink();
+    $('qaGet').onclick = () => isMac ? toast('Getting help on a Mac is coming soon. A Mac can help Windows computers today.', 5000) : getHelpModal();
+    $('qaConnect').onclick = () => { $('connCard').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('cId').focus(); };
+    helpCard();
     $('goUnattended').onclick = () => go('settings');
     document.querySelectorAll('input[name="ctype"]').forEach(r => r.onchange = () => { connType = r.value; });
     document.querySelectorAll('.seg button').forEach(b => b.onclick = () => setConnMode(b.dataset.m));
@@ -142,13 +276,13 @@
     $('sessList').innerHTML = st.activeSessions.length ? st.activeSessions.map(s => `<div class="row"><div class="ico">${icon(s.role === 'host' ? 'shield' : 'monitor')}</div>
       <div class="meta"><b>${s.role === 'host' ? `${esc(s.peer.user || s.peer.name)} is controlling this computer` : `Controlling ${esc(s.peer.name)}`}</b><small>ID ${fmtId(s.peer.deviceId)} · <span data-since="${s.start}">${fmtDur(Date.now() - s.start)}</span></small></div>
       <div class="acts">${s.role === 'operator' ? `<button class="btn sm" data-focus="${s.id}">Open</button>` : ''}<button class="btn sm danger" data-end="${s.id}">${s.role === 'host' ? 'End Access' : 'Disconnect'}</button></div></div>`).join('')
-      : '<div class="empty">No remote sessions right now.</div>';
+      : `<div class="empty"><div class="ei">${icon('signal')}</div>No remote sessions right now.</div>`;
     $('recentList').innerHTML = st.recent.length ? st.recent.slice(0, 6).map(r => `<div class="row"><div class="ico">${icon('monitor')}</div>
       <div class="meta"><b>${esc(r.name)}</b><small>ID ${fmtId(r.deviceId)} · ${new Date(r.lastConnected).toLocaleString()}</small></div>
       <div class="acts"><button class="btn sm primary" data-use="${r.deviceId}">Connect</button><button class="btn sm ghost" data-forget="${r.deviceId}" title="Remove from list" aria-label="Remove ${esc(r.name)} from list">${icon('x')}</button></div></div>`).join('')
-      : '<div class="empty">Computers you connect to will appear here.</div>';
+      : `<div class="empty"><div class="ei">${icon('history')}</div>Computers you connect to will appear here.</div>`;
     const others = devices.filter(d => d.id !== st.deviceId && d.online);
-    $('onlineList').innerHTML = !st.user ? `<div class="empty">Sign in to see all your computers in one place and connect to them quickly. <br><br><button class="btn primary" id="goAcct">Sign In Or Create Account</button></div>`
+    $('onlineList').innerHTML = !st.user ? `<div class="empty"><div class="ei">${icon('devices')}</div>Sign in to see all your computers in one place and connect to them with one click.<br><br><button class="btn primary" id="goAcct">Sign In Or Create Account</button></div>`
       : others.length ? others.map(devRow).join('') : '<div class="empty">None of your other computers are online right now.</div>';
     if ($('goAcct')) $('goAcct').onclick = () => go('account');
   }
@@ -195,7 +329,7 @@
       <div class="list">${list.length ? list.map(devRow).join('') : '<div class="empty">No computers here.</div>'}</div></section>${trustedHtml()}`;
   }
   function trustedHtml() {
-    return `<section class="card" style="margin-top:18px"><div class="head"><h2>${icon('shield')} Trusted Computers</h2><span class="pill ${st.settings.unattended ? 'on' : ''}">Unattended Access ${st.settings.unattended ? 'On' : 'Off'}</span></div>
+    return `<section class="card" style="margin-top:18px"><div class="head"><h2><span class="hi">${icon('shield')}</span>Trusted Computers</h2><span class="pill ${st.settings.unattended ? 'on' : ''}">Unattended Access ${st.settings.unattended ? 'On' : 'Off'}</span></div>
       <p class="hint" style="margin-top:-6px">When unattended access is on, these computers can connect to this one without anyone here clicking Accept. A red bar is always shown while they are connected.</p>
       <div class="list">${st.trusted.length ? st.trusted.map(t => `<div class="row"><div class="ico">${icon('star')}</div><div class="meta"><b>${esc(t.name)}</b><small>${t.user ? esc(t.user) + ' · ' : ''}ID ${fmtId(t.deviceId)} · trusted ${new Date(t.addedAt).toLocaleDateString()}</small></div><div class="acts"><button class="btn sm" data-untrust="${t.deviceId}">Remove Trust</button></div></div>`).join('') : '<div class="empty">No trusted computers. You can trust a computer when you accept its connection request.</div>'}</div></section>`;
   }
@@ -230,20 +364,23 @@
     const s = st.settings;
     return `<h1>Settings</h1><p class="lead">You are always in control of who can reach this computer.</p>
       <div class="stack">
-      <section class="card"><div class="head"><h2>${icon('lock')} Unattended Access</h2></div>
+      <section class="card"><div class="head"><h2><span class="hi">${icon('lock')}</span>Unattended Access</h2></div>
         <p class="hint" style="margin-top:-6px">Lets you reach this computer when no one is sitting at it (for example your office PC). It is off unless you turn it on here, and a red bar always shows while someone is connected.</p>
         <div class="setting"><div><b>Unattended Password</b><small>${st.hasUnattendedPassword ? 'A password is set. Anyone with this Device ID and password can connect without clicking Accept.' : 'No password set yet.'}</small></div>
           <div style="display:flex;gap:6px"><button class="btn sm" id="setPw">${st.hasUnattendedPassword ? 'Change Password' : 'Set Password'}</button>${st.hasUnattendedPassword ? '<button class="btn sm" id="clearPw">Remove</button>' : ''}</div></div>
         <div class="setting"><div><b>Allow Unattended Access</b><small>Turn on to accept the password above and your trusted computers automatically.</small></div>${sw('unattended', s.unattended)}</div>
         <div class="setting"><div><b>Auto-Accept My Own Computers</b><small>Computers signed in to your account connect without a prompt (needs unattended access on).</small></div>${sw('allowMyAccount', s.allowMyAccount)}</div>
       </section>
-      <section class="card"><div class="head"><h2>${icon('shield')} When Someone Connects</h2></div>
+      <section class="card"><div class="head"><h2><span class="hi">${icon('shield')}</span>When Someone Connects</h2></div>
         <div class="setting"><div><b>Allow Mouse And Keyboard Control</b><small>Turn off to only let people view your screen. You can change this during a session too.</small></div>${sw('allowControl', s.allowControl)}</div>
         <div class="setting"><div><b>Allow File Transfer</b><small>Let the connected person send files to and take files from this computer.</small></div>${sw('allowFileTransfer', s.allowFileTransfer)}</div>
         <div class="setting"><div><b>Share Clipboard</b><small>Copy on one computer and paste on the other.</small></div>${sw('syncClipboard', s.syncClipboard)}</div>
         <div class="setting"><div><b>New Access Code After Each Session</b><small>Old codes stop working once a session ends. Recommended.</small></div>${sw('rotateCodeAfterSession', s.rotateCodeAfterSession)}</div>
       </section>
-      <section class="card"><div class="head"><h2>${icon('settings')} General</h2></div>
+      <section class="card"><div class="head"><h2><span class="hi">${icon('settings')}</span>General</h2></div>
+        <div class="setting"><div><b>Appearance</b><small>Light, Dark, or match your computer's setting.</small></div>
+          <div class="seg" style="margin:0;min-width:300px">${[['light', 'Light'], ['system', 'Automatic'], ['dark', 'Dark']].map(([t, l]) => `<button type="button" data-theme-set="${t}" class="${(st.theme || 'system') === t ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+        <div class="setting"><div><b>Welcome Screen</b><small>See the getting-started choices again.</small></div><button class="btn" id="showWelcome">Show Welcome</button></div>
         <div class="setting"><div><b>${st.platform === 'darwin' ? 'Open At Login' : 'Start With Windows'}</b><small>Keeps this computer reachable after a restart. Carbon Remote runs quietly in the system tray.</small></div>${sw('startWithWindows', s.startWithWindows)}</div>
         <div class="setting"><div><b>Connection Server</b><small>Only change this if Carbon Based AI support asks you to.</small></div>
           <div style="display:flex;gap:6px;min-width:360px"><input class="input" id="srv" value="${esc(st.serverUrl)}" spellcheck="false"><button class="btn" id="srvSave">Save</button></div></div>
@@ -269,8 +406,8 @@
   function accountHtml() {
     if (st.user) return `<h1>Account</h1><p class="lead">Your Carbon Remote account links all your computers together.</p>
       <div class="stack" style="max-width:640px">
-      <section class="card"><div class="head"><h2>${icon('user')} ${esc(st.user.name)}</h2><div style="display:flex;gap:8px"><button class="btn primary" id="openDash">${icon('devices')}Open Web Dashboard</button><button class="btn" id="logout">Sign Out</button></div></div><p class="hint" style="margin:0">${esc(st.user.email)}<br>Signing out removes this computer from your account's device list.</p></section>
-      <section class="card"><div class="head"><h2>${icon('lock')} Change Password</h2></div>
+      <section class="card"><div class="head"><h2><span class="hi">${icon('user')}</span>${esc(st.user.name)}</h2><div style="display:flex;gap:8px"><button class="btn primary" id="openDash">${icon('devices')}Open Web Dashboard</button><button class="btn" id="logout">Sign Out</button></div></div><p class="hint" style="margin:0">${esc(st.user.email)}<br>Signing out removes this computer from your account's device list.</p></section>
+      <section class="card"><div class="head"><h2><span class="hi">${icon('lock')}</span>Change Password</h2></div>
         <form id="pwForm"><div class="form-row"><label class="field">Current Password</label><input class="input" type="password" id="pwCur" required></div>
         <div class="form-row"><label class="field">New Password</label><input class="input" type="password" id="pwNew" minlength="8" required></div>
         <div class="form-row"><label class="field">Confirm New Password</label><input class="input" type="password" id="pwNew2" minlength="8" required></div>
@@ -291,11 +428,13 @@
   async function render() {
     foot();
     const m = $('main');
-    if (view === 'home') { m.innerHTML = homeHtml(); bindHome(); if (st.user) loadDevices().then(homeLists); }
+    if (view === 'home') m.innerHTML = homeHtml();
     else if (view === 'devices') { await loadDevices(); m.innerHTML = devicesHtml(); }
     else if (view === 'history') { m.innerHTML = '<h1>Connection History</h1><p class="lead">Loading…</p>'; if (st.user && !devices.length) await loadDevices(); m.innerHTML = await historyHtml(); }
     else if (view === 'settings') m.innerHTML = settingsHtml();
     else if (view === 'account') m.innerHTML = accountHtml();
+    m.innerHTML = `<div class="view">${m.innerHTML}</div>`;
+    if (view === 'home') { bindHome(); if (st.user) loadDevices().then(homeLists); }
     bindCommon();
   }
   function bindCommon() {
@@ -306,6 +445,8 @@
       if (!r.ok) { i.checked = !i.checked; toast(r.error || 'Could not change that setting.'); if (i.dataset.set === 'unattended') setPassword(); }
     });
     if ($('setPw')) $('setPw').onclick = setPassword;
+    document.querySelectorAll('main [data-theme-set]').forEach(b => b.onclick = async () => { st.theme = b.dataset.themeSet; applyTheme(st.theme); await cr.call('ui:theme', { theme: st.theme }); foot(); render(); });
+    if ($('showWelcome')) $('showWelcome').onclick = welcome;
     if ($('openLogs')) $('openLogs').onclick = () => cr.call('logs:open');
     if ($('selfTest')) $('selfTest').onclick = async () => {
       $('selfTest').disabled = true; $('testRes').textContent = 'Testing…'; $('testRes').style.color = '';
@@ -334,6 +475,8 @@
 
   cr.on('state', ns => {
     const prev = st; st = ns; foot();
+    if (JSON.stringify(prev.helpInvite) !== JSON.stringify(st.helpInvite)) helpCard();
+    if (st.pendingHelpCode && !helpModalOpen) getHelpModal(st.pendingHelpCode);
     if (view === 'home') {
       if (prev.online !== st.online || prev.deviceName !== st.deviceName || prev.deviceId !== st.deviceId || prev.accessCode !== st.accessCode || !!prev.user !== !!st.user ||
         prev.activeSessions.some(s => s.role === 'host') !== st.activeSessions.some(s => s.role === 'host')) {
@@ -345,4 +488,6 @@
   cr.on('devices-changed', async () => { await loadDevices(); if (view === 'home') homeLists(); if (view === 'devices') render(); });
   setInterval(() => document.querySelectorAll('[data-since]').forEach(el => el.textContent = fmtDur(Date.now() - +el.dataset.since)), 1000);
   render();
+  if (st.pendingHelpCode) getHelpModal(st.pendingHelpCode);
+  else if (!st.welcomed && !st.test) welcome();
 })();
