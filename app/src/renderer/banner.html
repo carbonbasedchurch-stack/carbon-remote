@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: mediastream:">
+<title>Remote Session Active — Carbon Remote</title>
+<link rel="stylesheet" href="styles.css">
+<style>
+  html, body { background: var(--navy); color: var(--on-navy); overflow: hidden; user-select: none; }
+  .bar { height: 64px; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 16px; -webkit-app-region: drag; border-bottom: 1px solid var(--navy-2); }
+  .bar .who { flex: 1; min-width: 0; line-height: 1.25; }
+  .bar .who b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+  .bar .who span { font-size: 12px; color: var(--navy-muted); }
+  .bar button { -webkit-app-region: no-drag; }
+  .ib { width: 38px; height: 38px; border-radius: 9px; border: 1px solid #2a3c5a; background: var(--navy-2); color: var(--on-navy); display: inline-flex; align-items: center; justify-content: center; position: relative; }
+  .ib:hover { background: #22375a; }
+  .ib.on { background: #8a5a00; border-color: #8a5a00; }
+  .badge { position: absolute; top: -4px; right: -4px; background: #ef4444; color: #fff; font-size: 10px; font-weight: 700; border-radius: 99px; min-width: 16px; height: 16px; display: none; align-items: center; justify-content: center; padding: 0 4px; }
+  .end { background: #dc2626; border: none; color: #fff; height: 38px; padding: 0 14px; border-radius: 9px; font-weight: 700; display: inline-flex; gap: 6px; align-items: center; }
+  .end:hover { background: #b91c1c; }
+  .panel { display: none; height: calc(100vh - 64px); grid-template-rows: auto 1fr auto; }
+  body.open .panel { display: grid; }
+  .opts { padding: 12px 16px; display: grid; gap: 10px; border-bottom: 1px solid var(--navy-2); }
+  .opt { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+  .opt small { color: var(--navy-muted); display: block; }
+  .chat { overflow-y: auto; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; user-select: text; }
+  .msg { max-width: 85%; padding: 8px 11px; border-radius: 10px; background: var(--navy-2); line-height: 1.4; word-wrap: break-word; font-size: 13px; }
+  .msg.me { align-self: flex-end; background: #0e6b4f; color: #f2fff9; }
+  .msg.sys { align-self: center; background: transparent; color: var(--navy-muted); font-size: 12px; text-align: center; }
+  .compose { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--navy-2); }
+  .compose input { flex: 1; height: 38px; border-radius: 9px; border: 1px solid #2a3c5a; background: var(--navy-2); color: var(--on-navy); padding: 0 12px; }
+  .compose button { background: #10b981; color: #04241a; border: 0; border-radius: 9px; padding: 0 14px; font-weight: 700; }
+  .code { font-family: Consolas, monospace; font-size: 15px; letter-spacing: 1px; color: #8ff0c8; }
+  .switch span { background: #33476a; }
+  .switch input:checked + span { background: #10b981; }
+</style></head>
+<body>
+  <div class="bar">
+    <span class="dot live" aria-hidden="true"></span>
+    <div class="who"><b id="who">Connecting…</b><span id="sub">Remote session starting</span></div>
+    <button class="ib" id="ctl" title="Pause Remote Control" aria-label="Pause remote control"></button>
+    <button class="ib" id="more" title="Chat and Options" aria-label="Chat and options"><span class="badge" id="badge">0</span></button>
+    <button class="end" id="end" title="End Remote Session"></button>
+  </div>
+  <div class="panel">
+    <div class="opts">
+      <div class="opt"><div>Allow Remote Control<small>Turn off to let them view only</small></div><label class="switch"><input type="checkbox" id="optControl"><span></span></label></div>
+      <div class="opt"><div>Allow File Transfer<small>Let them send and receive files</small></div><label class="switch"><input type="checkbox" id="optFiles"><span></span></label></div>
+      <div class="opt"><div>Share Clipboard<small>Copy and paste between computers</small></div><label class="switch"><input type="checkbox" id="optClip"><span></span></label></div>
+      <div class="opt"><div>Security Code<small>Should match the code on their screen</small></div><span class="code" id="sec">— — —</span></div>
+    </div>
+    <div class="chat" id="chat" aria-live="polite"></div>
+    <form class="compose" id="compose"><input id="msg" placeholder="Type a message…" autocomplete="off" aria-label="Message"><button type="submit">Send</button></form>
+  </div>
+<script src="icons.js"></script>
+<script src="peer.js"></script>
+<script src="banner.js"></script>
+</body></html>
