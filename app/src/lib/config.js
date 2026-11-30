@@ -18,6 +18,7 @@ const DEFAULTS = {
     syncClipboard: true,
     startWithWindows: true,
     rotateCodeAfterSession: true,
+    autoUpdate: true,
   },
   trusted: [],     // [{ deviceId, name, addedAt }]
   recent: [],      // operator: [{ deviceId, name, lastConnected }]
