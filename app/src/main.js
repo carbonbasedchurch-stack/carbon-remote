@@ -1,6 +1,6 @@
 // Carbon Remote — Electron main process
 const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, desktopCapturer, screen, clipboard, dialog,
-  Notification, shell, powerSaveBlocker } = require('electron');
+  Notification, shell, powerSaveBlocker, nativeTheme } = require('electron');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
@@ -29,6 +29,10 @@ const pendingConnects = new Map(); // requestId -> { resolve, timer, deviceId, n
 const incoming = new Map();        // requestId -> { msg, win, timer }
 const resumeTokens = new Map();    // token -> { operatorId, sessionId, expires }
 const lookups = new Map();
+const helpReqs = new Map();         // reqId -> resolve (help-create / help-redeem / help-accept)
+const helpGrants = new Map();       // grant -> { helperId, expires }   (host side: person who asked for help said Allow)
+let helpInvite = null;              // helper side: { code, link, expires }
+let pendingHelpCode = null;         // code from a carbon-remote://help/123456 link, waiting for the UI
 let serverOnline = false, ownerInfo = null, iceServers = [{ urls: ['stun:stun.l.google.com:19302'] }];
 
 // ---------------- helpers ----------------
@@ -54,6 +58,7 @@ function getState() {
     hasUnattendedPassword: !!cfg.getSecret('unattendedKey'),
     trusted: cfg.get('trusted'), recent: cfg.get('recent'),
     activeSessions: [...sessions.values()].map(s => ({ id: s.id, role: s.role, peer: s.peer, start: s.start })),
+    test: !!process.env.CR_TEST, helpInvite, pendingHelpCode, theme: cfg.get('theme') || 'system', welcomed: !!cfg.get('welcomed'),
   };
 }
 
@@ -86,6 +91,10 @@ function onServerMessage(m) {
     case 'unlinked': cfg.set('user', null); cfg.setSecret('token', null); pushState(); break;
     case 'devices-changed': emit(mainWin, 'devices-changed'); break;
     case 'link-result': emit(mainWin, 'devices-changed'); break;
+    case 'help-created': case 'help-redeem-result': case 'help-accept-result': {
+      const r = helpReqs.get(m.reqId); if (r) { helpReqs.delete(m.reqId); r(m); } break;
+    }
+    case 'help-incoming': onHelpIncoming(m); break;
     case 'lookup-result': { const r = lookups.get(m.reqId); if (r) { lookups.delete(m.reqId); r(m); } break; }
     case 'connect-request': handleIncomingRequest(m); break;
     case 'connect-cancel': { const r = incoming.get(m.requestId); if (r) { clearTimeout(r.timer); incoming.delete(m.requestId); if (r.win && !r.win.isDestroyed()) r.win.close(); } break; }
@@ -129,6 +138,13 @@ function handleIncomingRequest(m) {
     if (m.resumeToken && current.resumeToken === m.resumeToken && current.peer.deviceId === from.deviceId) finishSession(current, 'reconnect', true);
     else return respond(false, 'busy');
   }
+  // 0. Quick Help Link: the person here already clicked Allow for this helper
+  if (m.helpGrant) {
+    const g = helpGrants.get(m.helpGrant);
+    helpGrants.delete(m.helpGrant);
+    if (g && g.helperId === from.deviceId && g.expires > Date.now()) return accept(false);
+    return respond(false, 'declined');
+  }
   // 1. resuming an interrupted session
   if (m.resumeToken) {
     const t = resumeTokens.get(m.resumeToken);
@@ -154,7 +170,7 @@ function handleIncomingRequest(m) {
 
   // Ask for permission
   const win = new BrowserWindow({ width: 480, height: 330, resizable: false, frame: false, alwaysOnTop: true, show: false,
-    skipTaskbar: false, title: 'Connection Request', icon: icon('icon.png'), backgroundColor: '#0f1b2d',
+    skipTaskbar: false, title: 'Connection Request', icon: icon('icon.png'), backgroundColor: '#14112b',
     webPreferences: { preload: path.join(__dirname, 'preload.js') } });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.loadFile(path.join(RENDERER, 'accept.html'), { query: { id: m.requestId } });
@@ -189,7 +205,7 @@ function startHostSession(m) {
   const wa = screen.getPrimaryDisplay().workArea;
   const win = new BrowserWindow({ width: 560, height: 64, x: Math.round(wa.x + wa.width / 2 - 280), y: wa.y + 8,
     frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: false, minimizable: false, maximizable: false,
-    title: 'Carbon Remote — Remote Session Active', icon: icon('icon.png'), transparent: false, backgroundColor: '#0f1b2d',
+    title: 'Carbon Remote — Remote Session Active', icon: icon('icon.png'), transparent: false, backgroundColor: '#14112b',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false } });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setVisibleOnAllWorkspaces(true);
@@ -204,6 +220,34 @@ function startHostSession(m) {
   pushState(); updateTray();
 }
 
+// ---------------- Quick Help Link ----------------
+function helpCall(type, extra) {
+  return new Promise(res => {
+    const reqId = crypto.randomUUID(); helpReqs.set(reqId, res);
+    if (!sig.send({ type, reqId, ...extra })) { helpReqs.delete(reqId); return res({ ok: false, error: 'Not connected to the Carbon Remote server yet. Check your internet connection.' }); }
+    setTimeout(() => { if (helpReqs.has(reqId)) { helpReqs.delete(reqId); res({ ok: false, error: 'The server did not answer. Try again.' }); } }, 10000);
+  });
+}
+function helpLink(code) { return cfg.get('serverUrl').replace(/\/+$/, '') + '/h/' + code; }
+async function onHelpIncoming(m) {
+  if (!helpInvite) return;
+  helpInvite = null; pushState();
+  const host = m.host || {};
+  if (Notification.isSupported()) new Notification({ title: 'Help Link Opened', body: `${host.user || host.name} allowed you to help. Connecting…` }).show();
+  emit(mainWin, 'help-progress', { stage: 'connecting', name: host.user || host.name });
+  const res = await connectRequest({ deviceId: host.deviceId, helpGrant: m.grant });
+  if (!res.accepted) { emit(mainWin, 'help-progress', { stage: 'failed', error: res.error }); return; }
+  openOperatorSession(res);
+  emit(mainWin, 'help-progress', { stage: 'connected', name: host.user || host.name });
+}
+function handleHelpUrl(url) {
+  const m = /^carbon-remote:\/\/help\/(\d{6})/i.exec(String(url || '').trim());
+  if (!m) return false;
+  pendingHelpCode = m[1];
+  if (cfg) { showMain(); pushState(); emit(mainWin, 'help-code', pendingHelpCode); }
+  return true;
+}
+
 // ---------------- OPERATOR: connecting ----------------
 function connectRequest(payload) {
   return new Promise(resolve => {
@@ -214,6 +258,7 @@ function connectRequest(payload) {
     const requestId = crypto.randomUUID();
     const msg = { type: 'connect-request', to, requestId, mode: 'account' };
     if (payload.resumeToken) { msg.resumeToken = payload.resumeToken; msg.mode = 'resume'; }
+    if (payload.helpGrant) { msg.helpGrant = payload.helpGrant; msg.mode = 'help'; }
     if (payload.password) { msg.passwordProof = hmac(pwKeyFor(payload.password, to), requestId + ':' + myId); msg.mode = 'unattended'; }
     else if (normCode(payload.code)) { msg.codeProof = hmac(normCode(payload.code), requestId + ':' + myId); msg.mode = 'code'; }
     const timer = setTimeout(() => { pendingConnects.delete(requestId); sig.send({ type: 'connect-cancel', requestId }); resolve({ accepted: false, error: 'No response from the other computer.' }); }, 45000);
@@ -232,7 +277,7 @@ function openOperatorSession(res, existingWin) {
   let win = existingWin;
   if (!win) {
     win = new BrowserWindow({ width: 1366, height: 860, minWidth: 720, minHeight: 480, title: `${res.peer.name} — Carbon Remote`,
-      icon: icon('icon.png'), backgroundColor: '#0b1320', show: false, autoHideMenuBar: true,
+      icon: icon('icon.png'), backgroundColor: '#0d0b1a', show: false, autoHideMenuBar: true,
       webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false } });
     win.setMenu(null); win._isSession = true;
     win.loadFile(path.join(RENDERER, 'session.html'));
@@ -372,6 +417,38 @@ const handlers = {
     if (p) { pendingConnects.delete(currentConnect); clearTimeout(p.timer); sig.send({ type: 'connect-cancel', requestId: currentConnect }); p.resolve({ accepted: false, error: 'Cancelled.' }); }
   },
   'api': ({ method, path: p, body }) => api(method || 'GET', p, body),
+  'help:create': async () => {
+    const r = await helpCall('help-create', {});
+    if (!r.ok) return { ok: false, error: r.error };
+    helpInvite = { code: r.code, link: helpLink(r.code), expires: r.expires }; pushState();
+    return { ok: true, ...helpInvite };
+  },
+  'help:cancel': () => { sig.send({ type: 'help-cancel' }); helpInvite = null; pushState(); return { ok: true }; },
+  'help:check': async ({ code }) => {
+    pendingHelpCode = null;
+    if (process.platform === 'darwin') return { ok: false, error: 'Getting help on a Mac is coming soon. A Mac can help Windows computers today.' };
+    if (hostSession()) return { ok: false, error: 'Someone is already connected to this computer.' };
+    const r = await helpCall('help-redeem', { code: String(code || '').replace(/\D/g, '') });
+    return r.ok ? { ok: true, helper: r.helper } : { ok: false, error: r.error };
+  },
+  'help:allow': async ({ code }) => {
+    const grant = crypto.randomBytes(24).toString('hex');
+    const r = await helpCall('help-accept', { code: String(code || '').replace(/\D/g, ''), grant });
+    if (!r.ok) return { ok: false, error: r.error };
+    helpGrants.set(grant, { helperId: r.helper.deviceId, expires: Date.now() + 2 * 60e3 });
+    return { ok: true, helper: r.helper };
+  },
+  'help:share': ({ via }) => {
+    if (!helpInvite) return { ok: false };
+    const who = (cfg.get('user') && cfg.get('user').name) || deviceName();
+    const text = `Hi, it's ${who}. Please open this link on your computer so I can help you: ${helpInvite.link}  (or type code ${helpInvite.code} in Carbon Remote under Get Help)`;
+    if (via === 'email') shell.openExternal('mailto:?subject=' + encodeURIComponent(`${who} wants to help with your computer`) + '&body=' + encodeURIComponent(text));
+    else if (via === 'sms') shell.openExternal('sms:?&body=' + encodeURIComponent(text));
+    else clipboard.writeText(via === 'message' ? text : helpInvite.link);
+    return { ok: true, text };
+  },
+  'ui:welcomed': () => { cfg.set('welcomed', true); return { ok: true }; },
+  'ui:theme': ({ theme }) => { const t = ['light', 'dark', 'system'].includes(theme) ? theme : 'system'; cfg.set('theme', t); nativeTheme.themeSource = t; return { ok: true }; },
   'auth:login': async ({ email, password, name, register }) => {
     const r = await api('POST', register ? '/api/auth/register' : '/api/auth/login', { email, password, name });
     if (!r.ok) return r;
@@ -534,7 +611,7 @@ function injectEvent(ev, d) {
 function showMain() {
   if (mainWin && !mainWin.isDestroyed()) { mainWin.show(); mainWin.focus(); return; }
   mainWin = new BrowserWindow({ width: 1180, height: 780, minWidth: 900, minHeight: 600, title: 'Carbon Remote', icon: icon('icon.png'),
-    backgroundColor: '#f4f6fa', show: false, autoHideMenuBar: true, webPreferences: { preload: path.join(__dirname, 'preload.js') } });
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0d0b1a' : '#f5f4fc', show: false, autoHideMenuBar: true, webPreferences: { preload: path.join(__dirname, 'preload.js') } });
   mainWin.setMenu(null);
   mainWin.loadFile(path.join(RENDERER, 'index.html'));
   mainWin.once('ready-to-show', () => mainWin.show());
@@ -576,7 +653,10 @@ function macMenus() {
     Menu.setApplicationMenu(isSession ? session : full);
   });
 }
-app.on('second-instance', () => showMain());
+app.on('second-instance', (_, argv) => { const u = (argv || []).find(a => /^carbon-remote:/i.test(a)); if (!(u && handleHelpUrl(u))) showMain(); });
+app.on('open-url', (e, url) => { e.preventDefault(); if (app.isReady()) handleHelpUrl(url); else pendingHelpCode = (/help\/(\d{6})/.exec(url) || [])[1] || null; });
+if (process.defaultApp) { if (process.argv.length >= 2) app.setAsDefaultProtocolClient('carbon-remote', process.execPath, [path.resolve(process.argv[1])]); }
+else app.setAsDefaultProtocolClient('carbon-remote');
 app.on('activate', () => showMain());
 app.on('before-quit', () => {
   quitting = true;
@@ -600,11 +680,13 @@ app.whenReady().then(() => {
   cfg = new Config(app.getPath('userData'));
   input = createInput(app.getPath('userData'));
   newAccessCode();
+  nativeTheme.themeSource = cfg.get('theme') || 'system';
+  { const u = process.argv.find(a => /^carbon-remote:/i.test(a)); if (u) handleHelpUrl(u); }
   try { tray = new Tray(process.platform === 'darwin' ? icon('tray.png').resize({ width: 18, height: 18 }) : icon('tray.png')); tray.on('click', showMain); } catch (_) { tray = null; }
   updateTray();
   startSignaling();
   applyLoginItem();
-  if (!startHidden) showMain();
+  if (!startHidden || pendingHelpCode) showMain();
   // Windows: pre-warm the input helper so the first click in a session is instant
   if (process.platform === 'win32') setTimeout(() => input.start(), 3000);
   // keep free-tier servers awake while the app is running
