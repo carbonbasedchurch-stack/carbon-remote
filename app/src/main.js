@@ -15,6 +15,10 @@ const Signaling = require('./lib/signaling');
 const createInput = require('./lib/input');
 const fsops = require('./lib/fsops');
 const Updater = require('./lib/updater');
+const LiveUI = require('./lib/liveui');
+// Bump UI_API whenever the screens start using something new from this main process (new IPC calls, events,
+// preload changes). Live screen updates are only delivered to apps with the same UI_API.
+const UI_API = 1;
 
 const VERSION = require('../package.json').version;
 const ASSETS = path.join(__dirname, '..', 'assets');
@@ -23,7 +27,8 @@ const startHidden = process.argv.includes('--hidden');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('force-fieldtrials', 'WebRTC-Video-DiscardPacketsWithUnknownSsrc/Enabled/');
 
-let cfg, sig, input, tray, mainWin = null, quitting = false, updater = null;
+let cfg, sig, input, tray, mainWin = null, quitting = false, updater = null, liveui = null, uiOkPending = null;
+const R = () => (liveui ? liveui.active().dir : RENDERER);
 let accessCode = null, badCodeCount = 0;
 const sessions = new Map();       // sessionId -> session
 const pendingConnects = new Map(); // requestId -> { resolve, timer, deviceId, name }
@@ -59,7 +64,7 @@ function getState() {
     hasUnattendedPassword: !!cfg.getSecret('unattendedKey'),
     trusted: cfg.get('trusted'), recent: cfg.get('recent'),
     activeSessions: [...sessions.values()].map(s => ({ id: s.id, role: s.role, peer: s.peer, start: s.start })),
-    update: updater ? updater.state : null,
+    update: updater ? updater.state : null, uiVersion: liveui ? liveui.active().version : null,
     test: !!process.env.CR_TEST, helpInvite, pendingHelpCode, theme: cfg.get('theme') || 'system', welcomed: !!cfg.get('welcomed'),
   };
 }
@@ -175,7 +180,7 @@ function handleIncomingRequest(m) {
     skipTaskbar: false, title: 'Connection Request', icon: icon('icon.png'), backgroundColor: '#14112b',
     webPreferences: { preload: path.join(__dirname, 'preload.js') } });
   win.setAlwaysOnTop(true, 'screen-saver');
-  win.loadFile(path.join(RENDERER, 'accept.html'), { query: { id: m.requestId } });
+  win.loadFile(path.join(R(), 'accept.html'), { query: { id: m.requestId } });
   win.once('ready-to-show', () => { win.show(); win.focus(); win.flashFrame(true); });
   const timer = setTimeout(() => { if (incoming.has(m.requestId)) { incoming.delete(m.requestId); respond(false, 'timeout'); if (!win.isDestroyed()) win.close(); } }, 30000);
   incoming.set(m.requestId, { msg: m, win, timer, decide: (ok, trust) => { ok ? accept(false, trust) : respond(false, 'declined'); } });
@@ -212,7 +217,7 @@ function startHostSession(m) {
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setVisibleOnAllWorkspaces(true);
   if (process.platform === 'win32') win.setContentProtection(true); // keep the banner out of the shared picture
-  win.loadFile(path.join(RENDERER, 'banner.html'), { query: { session: s.id } });
+  win.loadFile(path.join(R(), 'banner.html'), { query: { session: s.id } });
   win.on('close', e => { if (sessions.has(s.id)) { e.preventDefault(); endSession(s.id, 'host-ended'); } });
   s.win = win;
   s.inputStatus = { pending: true };
@@ -282,7 +287,7 @@ function openOperatorSession(res, existingWin) {
       icon: icon('icon.png'), backgroundColor: '#0d0b1a', show: false, autoHideMenuBar: true,
       webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false } });
     win.setMenu(null); win._isSession = true;
-    win.loadFile(path.join(RENDERER, 'session.html'));
+    win.loadFile(path.join(R(), 'session.html'));
     win.once('ready-to-show', () => { win.maximize(); win.show(); });
     win.on('closed', () => { for (const x of sessions.values()) if (x.win === win) endSession(x.id, 'operator-closed'); });
     win.on('enter-full-screen', () => emit(win, 'fullscreen', true));
@@ -451,7 +456,8 @@ const handlers = {
     else clipboard.writeText(via === 'message' ? text : helpInvite.link);
     return { ok: true, text };
   },
-  'update:check': () => updater.check({ auto: true }),
+  'update:check': async () => { const st = await updater.check({ auto: true }); await checkLiveUi(); return st; },
+  'ui:ok': () => { uiOkPending = null; return { ok: true }; },
   'update:install': () => {
     if (sessions.size) return { ok: false, error: 'Finish the remote session first, then update.' };
     if (!updater.install()) return { ok: process.platform === 'darwin', opened: process.platform === 'darwin' };
@@ -633,10 +639,32 @@ function setupUpdates() {
       }, 15e3);
     }
   });
-  const run = () => { if (cfg.get('settings').autoUpdate !== false) updater.check({ auto: true }); };
+  const run = async () => { if (cfg.get('settings').autoUpdate === false) return; await updater.check({ auto: true }); await checkLiveUi(); };
   setTimeout(run, 20e3);
-  setInterval(run, 6 * 3600e3);
+  setInterval(run, 3600e3); // every hour
   setInterval(idleInstall, 10 * 60e3);
+}
+// New screens (all platforms, no installer): download, then switch over when nobody is looking at the window.
+async function checkLiveUi() {
+  const v = process.env.CR_FAKE_LATEST || (updater && updater.state.version);
+  if (!v || !(await liveui.check(v))) return;
+  pushState();
+  const reload = () => { if (mainWin && !mainWin.isDestroyed() && !sessions.size) { console.log('[liveui] switching to new screens'); loadMainUi(); } };
+  if (!mainWin || mainWin.isDestroyed()) return;
+  if (!mainWin.isVisible() || !mainWin.isFocused()) reload();
+  else { const once = () => { mainWin.off('blur', once); mainWin.off('hide', once); reload(); }; mainWin.on('blur', once); mainWin.on('hide', once); }
+}
+function loadMainUi() {
+  const a = liveui ? liveui.active() : { dir: RENDERER, version: null };
+  mainWin.loadFile(path.join(a.dir, 'index.html'));
+  if (a.version) {
+    uiOkPending = a.version;
+    setTimeout(() => {
+      if (uiOkPending !== a.version) return;
+      liveui.markBad(a.version); uiOkPending = null;
+      if (mainWin && !mainWin.isDestroyed()) mainWin.loadFile(path.join(RENDERER, 'index.html'));
+    }, 20e3);
+  }
 }
 // Computers left running unattended update themselves when nobody is using Carbon Remote.
 function idleInstall() {
@@ -653,7 +681,7 @@ function showMain() {
   mainWin = new BrowserWindow({ width: 1180, height: 780, minWidth: 900, minHeight: 600, title: 'Carbon Remote', icon: icon('icon.png'),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0d0b1a' : '#f5f4fc', show: false, autoHideMenuBar: true, webPreferences: { preload: path.join(__dirname, 'preload.js') } });
   mainWin.setMenu(null);
-  mainWin.loadFile(path.join(RENDERER, 'index.html'));
+  loadMainUi();
   mainWin.once('ready-to-show', () => mainWin.show());
   mainWin.on('close', e => { if (!quitting && tray) { e.preventDefault(); mainWin.hide(); } });
   mainWin.on('closed', () => { mainWin = null; });
@@ -719,6 +747,7 @@ app.whenReady().then(() => {
     } catch (_) {}
   }
   cfg = new Config(app.getPath('userData'));
+  liveui = new LiveUI({ version: VERSION, uiApi: UI_API, builtIn: RENDERER, log: (...x) => console.log(...x) });
   input = createInput(app.getPath('userData'));
   if (process.env.CR_SELFTEST_OUT) {
     // used by the build to prove the packaged app can really move the mouse on Windows
