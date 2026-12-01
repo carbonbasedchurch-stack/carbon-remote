@@ -38,7 +38,7 @@ public static class CRInput {
     INPUT i = new INPUT(); i.type = 1; i.u.ki.wVk = 0; i.u.ki.wScan = cp; i.u.ki.dwFlags = 4u | (isDown ? 0u : 2u); Send(i);
   }
   public static string Handle(string line) {
-    string[] p = line.Split(' ');
+    string[] p = line.Split(new char[] { ' ' });
     switch (p[0]) {
       case "M": {
         try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch {}
@@ -83,15 +83,19 @@ try {
 } catch {
   Add-Type -Path $cs
 }
+# Prove the helper really runs on this computer's .NET before saying READY.
+try { [void][CRInput]::Handle('E') } catch {
+  [Console]::Out.WriteLine("REBUILD " + $_.Exception.Message); [Console]::Out.Flush(); exit 3
+}
 [CRInput]::Init()
 [Console]::Out.WriteLine("READY"); [Console]::Out.Flush()
 while ($true) {
   $l = [Console]::In.ReadLine()
   if ($l -eq $null) { break }
   try { $r = [CRInput]::Handle($l); if ($r) { [Console]::Out.WriteLine($r); [Console]::Out.Flush() } }
-  catch { [Console]::Out.WriteLine("ERR " + $_); [Console]::Out.Flush() }
+  catch { [Console]::Out.WriteLine("ERR " + $_.Exception.Message); [Console]::Out.Flush() }
 }`;
-const CS_VERSION = 4;
+const CS_VERSION = 5;
 
 class WinInput {
   constructor(dataDir) { this.dataDir = dataDir; this.proc = null; this.ready = false; this.queue = []; this.waiters = []; this.lastError = ''; this.readyWaiters = []; }
@@ -108,7 +112,8 @@ class WinInput {
     const cs = path.join(dir, `crinput${CS_VERSION}.cs`), ps = path.join(dir, `crinput${CS_VERSION}.ps1`), dll = path.join(dir, `crinput${CS_VERSION}.dll`);
     fs.writeFileSync(cs, CS_SOURCE); fs.writeFileSync(ps, PS_SCRIPT);
     // Use the precompiled helper shipped with the app (no compiler needed); fall back to compiling the source.
-    try {
+    if (this.skipBundled) { try { fs.unlinkSync(dll); } catch (_) {} }
+    else try {
       const bundled = path.join(__dirname, '..', '..', 'assets', 'crinput.dll');
       const buf = fs.readFileSync(bundled);
       let same = false; try { same = fs.readFileSync(dll).equals(buf); } catch (_) {}
@@ -121,8 +126,10 @@ class WinInput {
       buf += d.toString();
       let i; while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-        if (line === 'READY') { this.ready = true; for (const q of this.queue) this.proc.stdin.write(q + '\n'); this.queue = []; this.readyWaiters.splice(0).forEach(w => w(true)); }
+        if (line.startsWith('REBUILD')) { console.warn('[input] bundled helper unusable, compiling from source:', line); this.needRebuild = true; }
+        else if (line === 'READY') { this.ready = true; for (const q of this.queue) this.proc.stdin.write(q + '\n'); this.queue = []; this.readyWaiters.splice(0).forEach(w => w(true)); }
         else if (line.startsWith('SAS') || line.startsWith('DIAG')) { const w = this.waiters.shift(); if (w) w(line); }
+        else if (line.startsWith('ERR')) { this.lastCmdError = line.slice(4); console.error('[input]', line); }
         else if (line) console.log('[input]', line);
       }
     });
@@ -130,7 +137,11 @@ class WinInput {
     this.proc.on('error', e => { this.lastError = 'Could not start PowerShell: ' + e.message; console.error('[input]', this.lastError); });
     this.proc.on('exit', code => {
       console.log('[input] helper exited', code);
-      this.proc = null; this.ready = false; this.queue = [];
+      const pending = this.queue; this.proc = null; this.ready = false; this.queue = [];
+      if (this.needRebuild && !this.skipBundled) {
+        // the shipped helper doesn't work with this computer's .NET: compile it here and carry on
+        this.needRebuild = false; this.skipBundled = true; this.start(); this.queue = pending; return;
+      }
       if (!this.lastError && code) this.lastError = 'Input helper stopped (code ' + code + ')';
       this.readyWaiters.splice(0).forEach(w => w(false));
     });

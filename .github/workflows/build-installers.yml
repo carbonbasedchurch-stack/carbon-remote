@@ -17,10 +17,17 @@ jobs:
       - name: Install
         working-directory: app
         run: npm ci
-      - name: Build installer
+      - name: Build input helper with Windows' own .NET Framework
+        shell: powershell
         working-directory: app
-        run: npm run dist:ci
-      - name: Smoke test - Windows input helper starts
+        run: |
+          $src = Get-Content src/lib/input.js -Raw
+          $cs = [regex]::Match($src, 'const CS_SOURCE = String.raw`([\s\S]*?)`;').Groups[1].Value
+          Set-Content -Path "$env:RUNNER_TEMP\crinput.cs" -Value $cs
+          Remove-Item assets/crinput.dll -ErrorAction SilentlyContinue
+          Add-Type -Path "$env:RUNNER_TEMP\crinput.cs" -OutputAssembly "$PWD\assets\crinput.dll" -OutputType Library
+          Get-Item assets/crinput.dll | Format-List Name, Length
+      - name: Test - remote mouse and keyboard really work
         shell: powershell
         working-directory: app
         run: |
@@ -30,6 +37,7 @@ jobs:
           Set-Content -Path "$env:RUNNER_TEMP\cr.ps1" -Value $ps
           Set-Content -Path "$env:RUNNER_TEMP\cr.cs" -Value $cs
           Copy-Item assets/crinput.dll "$env:RUNNER_TEMP\cr.dll"
+          Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class CurTest { [StructLayout(LayoutKind.Sequential)] public struct P { public int X; public int Y; } [DllImport("user32.dll")] public static extern bool GetCursorPos(out P p); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); }'
           $p = New-Object System.Diagnostics.Process
           $p.StartInfo.FileName = 'powershell.exe'
           $p.StartInfo.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$env:RUNNER_TEMP\cr.ps1`" `"$env:RUNNER_TEMP\cr.dll`" `"$env:RUNNER_TEMP\cr.cs`""
@@ -37,10 +45,32 @@ jobs:
           $p.Start() | Out-Null
           $first = $p.StandardOutput.ReadLine()
           Write-Host "Helper said: $first"
-          if ($first -ne 'READY') { throw "Input helper did not start" }
-          $p.StandardInput.WriteLine('M 200 150'); $p.StandardInput.WriteLine('E')
-          Write-Host "Diagnostics: $($p.StandardOutput.ReadLine())"
+          if ($first -ne 'READY') { throw "Input helper did not start: $first" }
+          try { [void][CurTest]::SetThreadDpiAwarenessContext([IntPtr](-4)) } catch {}
+          [void][CurTest]::SetCursorPos(100, 100); Start-Sleep -Milliseconds 300
+          $p.StandardInput.WriteLine('M 300.0 200.0'); Start-Sleep -Milliseconds 600
+          $pt = New-Object CurTest+P; [void][CurTest]::GetCursorPos([ref]$pt)
+          Write-Host "Pointer after remote move: $($pt.X),$($pt.Y) (wanted 300,200)"
+          foreach ($c in @('D 0','U 0','W 120 0','K 16 1 0','K 16 0 0','C 97 1','C 97 0','R')) { $p.StandardInput.WriteLine($c) }
+          $p.StandardInput.WriteLine('E')
+          $d = $p.StandardOutput.ReadLine()
+          Write-Host "Diagnostics: $d"
           $p.StandardInput.Close(); $p.WaitForExit(5000) | Out-Null
+          if ($d -notmatch '^DIAG (\d+) (\d+) (\d+)$') { throw "Helper commands failed: $d" }
+          if ([int]$Matches[1] -lt 8) { throw "Helper did not send all inputs: $d" }
+          if ([int]$Matches[2] -gt 0) { Write-Warning "Windows refused some inputs on the build machine: $d" }
+          if ([math]::Abs($pt.X - 300) -gt 3 -or [math]::Abs($pt.Y - 200) -gt 3) { throw "Remote mouse move did not move the pointer" }
+          Write-Host "Remote control works."
+      - name: Build installer
+        working-directory: app
+        run: npm run dist:ci
+      - name: Check the installer contains the new helper
+        shell: bash
+        working-directory: app
+        run: |
+          ls dist/win-unpacked/resources
+          npx --yes @electron/asar extract dist/win-unpacked/resources/app.asar /tmp/appx
+          cmp /tmp/appx/assets/crinput.dll assets/crinput.dll && echo "Installer has the freshly built helper"
       - name: Collect
         shell: bash
         run: |

@@ -358,6 +358,7 @@ async function inputSelfTest(retry = true) {
   const b = screen.getDisplayNearestPoint(p0).bounds;
   const target = { x: p0.x + (p0.x + 60 < b.x + b.width ? 40 : -40), y: p0.y + (p0.y + 50 < b.y + b.height ? 30 : -30) };
   const phys = pt => process.platform === 'win32' ? screen.dipToScreenPoint(pt) : pt;
+  input.lastCmdError = '';
   const t = phys(target); input.move(t.x, t.y);
   await sleep(500);
   const p1 = await cursorPoint();
@@ -370,6 +371,7 @@ async function inputSelfTest(retry = true) {
     if (d && d.fails) why = d.lastError === 5
       ? 'Windows blocked remote input (access denied). Try starting Carbon Remote as administrator, or close any program running as administrator.'
       : `Windows refused remote input (error ${d.lastError}).`;
+    else if (input.lastCmdError) why = `The remote-control helper failed: ${input.lastCmdError}`;
     res = { ok: false, error: why, diag: d };
   }
   console.log('[selftest]', JSON.stringify({ p0, target, p1, ok }));
