@@ -1,6 +1,6 @@
 {
   "name": "carbon-remote",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "description": "Carbon Remote — secure remote desktop by Carbon Based AI",
   "main": "src/main.js",
   "scripts": {
