@@ -15,7 +15,40 @@
   applyTheme(st.theme);
   const isMac = st.platform === 'darwin';
   const firstName = () => (st.user && st.user.name ? st.user.name.split(' ')[0] : '');
-  const greet = () => { const h = new Date().getHours(); return h < 12 ? 'Good Morning' : h < 18 ? 'Good Afternoon' : 'Good Evening'; };
+  const dayPart = () => { const h = new Date().getHours(); return h >= 5 && h < 12 ? 'morning' : h >= 12 && h < 18 ? 'afternoon' : 'evening'; };
+  const greet = () => 'Good ' + dayPart();
+  const NOTES = {
+    morning: ['A fresh start. Who can you help today?', 'Coffee in hand? Your computers are ready when you are.', 'Morning! Everything is set up and secure.'],
+    afternoon: ['Hope your day is going well. Help is one click away.', 'Need to reach the office PC? You are all set.', 'Your connection is secure and ready.'],
+    evening: ['Winding down? Your computers are still just a click away.', 'Thanks for helping people today.', 'Evening! Everything is safe and ready.'],
+  };
+  const note = () => { const a = NOTES[dayPart()]; return a[new Date().getDate() % a.length]; };
+  function heroArt(part) {
+    const sky = part === 'evening'
+      ? `<circle cx="292" cy="44" r="22" fill="#FFF4D6"/><circle cx="302" cy="38" r="20" fill="url(#hsky)"/>
+         ${[[40, 30, 2], [90, 18, 1.5], [150, 40, 2.2], [210, 16, 1.6], [250, 70, 1.4], [330, 92, 1.8], [120, 76, 1.3], [20, 86, 1.6]].map(([x, y, r], i) => `<circle class="tw" style="animation-delay:${i * .37}s" cx="${x}" cy="${y}" r="${r}" fill="#fff"/>`).join('')}`
+      : part === 'morning'
+      ? `<g class="spin-slow" style="transform-origin:296px 112px">${Array.from({ length: 12 }, (_, i) => `<rect x="294" y="52" width="4" height="14" rx="2" fill="#FFD27A" opacity=".8" transform="rotate(${i * 30} 296 112)"/>`).join('')}</g>
+         <circle cx="296" cy="112" r="34" fill="#FFC55C"/><circle cx="296" cy="112" r="26" fill="#FFD98A"/>`
+      : `<circle cx="300" cy="46" r="28" fill="#FFD25E"/><circle cx="300" cy="46" r="38" fill="#FFD25E" opacity=".25"/>
+         <g class="drift"><path d="M40 52a14 14 0 0 1 26-8 11 11 0 0 1 18 8 9 9 0 0 1-2 18H44a10 10 0 0 1-4-18z" fill="#fff" opacity=".95"/></g>
+         <g class="drift d2"><path d="M180 30a10 10 0 0 1 19-6 8 8 0 0 1 13 6 7 7 0 0 1-1 13h-29a7 7 0 0 1-2-13z" fill="#fff" opacity=".85"/></g>`;
+    const hill1 = part === 'evening' ? '#2B2068' : part === 'morning' ? '#C9B8FF' : '#B7A6FF';
+    const hill2 = part === 'evening' ? '#3A2C86' : part === 'morning' ? '#E2D8FF' : '#D4C9FF';
+    return `<svg class="hero-art" viewBox="0 0 360 200" aria-hidden="true">
+      <defs><linearGradient id="hsky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${part === 'evening' ? '#2A1F6E' : '#fff'}" stop-opacity="${part === 'evening' ? 1 : 0}"/><stop offset="1" stop-color="${part === 'evening' ? '#3B2A8F' : '#fff'}" stop-opacity="${part === 'evening' ? 1 : 0}"/></linearGradient>
+        <linearGradient id="hscr" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7B5CFF"/><stop offset="1" stop-color="#14B8A6"/></linearGradient></defs>
+      ${sky}
+      <path class="hill2" d="M0 160 Q70 118 150 146 T300 136 T360 140 V200 H0z" fill="${hill2}"/>
+      <path class="hill1" d="M0 176 Q90 146 180 170 T360 160 V200 H0z" fill="${hill1}"/>
+      <path class="arc" d="M96 118 Q180 40 264 112" fill="none" stroke="${part === 'evening' ? '#B9A8FF' : '#7B5CFF'}" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 9"/>
+      <g class="heart"><circle cx="180" cy="74" r="15" fill="#fff"/><path d="M180 82l-7-7a4.5 4.5 0 0 1 7-5.6 4.5 4.5 0 0 1 7 5.6z" fill="#F43F5E"/></g>
+      <g transform="translate(58 112)"><rect width="76" height="50" rx="8" fill="#fff"/><rect x="5" y="5" width="66" height="38" rx="4" fill="url(#hscr)"/>
+        <path d="M30 14v18l5-4 4 8 4-2-4-8 6-1z" fill="#fff"/><rect x="26" y="50" width="24" height="5" rx="2" fill="#fff"/><rect x="18" y="55" width="40" height="5" rx="2.5" fill="#fff"/></g>
+      <g transform="translate(228 106)"><rect width="70" height="46" rx="8" fill="#fff"/><rect x="5" y="5" width="60" height="34" rx="4" fill="url(#hscr)"/>
+        <circle cx="35" cy="20" r="7" fill="#fff" opacity=".9"/><path d="M24 34a11 8 0 0 1 22 0z" fill="#fff" opacity=".9"/><rect x="-6" y="46" width="82" height="6" rx="3" fill="#fff"/></g>
+    </svg>`;
+  }
 
   function promptBox({ title, label, value = '', type = 'text', ok = 'Save', hint = '' }) {
     return new Promise(res => {
@@ -196,14 +229,25 @@
     const live = st.activeSessions.find(s => s.role === 'host');
     const name = firstName();
     return `
-      <div class="hello"><div><h1>${greet()}${name ? ', ' + esc(name) : ''}</h1>
-        <p class="lead">${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })} · What would you like to do today?</p></div>
-        <span class="status-chip"><span class="dot ${st.online ? 'on' : ''}"></span>${st.online ? 'Ready To Connect' : 'Connecting…'}</span></div>
+      <section class="hero t-${dayPart()}">
+        <div class="hero-text">
+          <span class="hero-kicker">${icon(dayPart() === 'evening' ? 'moon' : 'sun')}${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</span>
+          <h1>${greet()}${name ? ', ' + esc(name) : ''}!</h1>
+          <p>${esc(note())}</p>
+          <div class="hero-chips">
+            <span class="hchip"><span class="dot ${st.online ? 'on' : ''}"></span>${st.online ? 'Ready To Connect' : 'Connecting…'}</span>
+            <span class="hchip">${icon('lock')}End-To-End Encrypted</span>
+            ${st.user ? `<span class="hchip" id="heroOnline" style="display:none">${icon('devices')}<span>My Computers</span></span>` : ''}
+            ${st.activeSessions.length ? `<span class="hchip">${icon('signal')}${st.activeSessions.length} Active Session${st.activeSessions.length > 1 ? 's' : ''}</span>` : ''}
+          </div>
+        </div>
+        ${heroArt(dayPart())}
+      </section>
       ${live ? `<div class="banner live">${icon('shield')} ${esc(live.peer.user || live.peer.name)} is connected to this computer right now. Use the red bar at the top of your screen to end it.</div>` : ''}
       <div class="quick">
-        <button class="qa" id="qaHelp"><div class="qi c1">${icon('handshake')}</div><div><b>Send A Help Link</b><small>They click your link and you're connected. No IDs to read out.</small></div><span class="pill new">New</span></button>
-        <button class="qa" id="qaGet"><div class="qi c3">${icon('lifebuoy')}</div><div><b>Get Help</b><small>Got a help code from someone? Enter it here.</small></div></button>
-        <button class="qa" id="qaConnect"><div class="qi c2">${icon('link')}</div><div><b>Connect To A Computer</b><small>Use a Partner ID and access code or password.</small></div></button>
+        <button class="qa" id="qaHelp"><div class="qi c1">${icon('handshake')}</div><div><b>Send A Help Link</b><small>They click your link and you're connected. No IDs to read out.</small></div><span class="pill new">New</span><span class="qa-bg">${icon('handshake')}</span></button>
+        <button class="qa" id="qaGet"><div class="qi c3">${icon('lifebuoy')}</div><div><b>Get Help</b><small>Got a help code from someone? Enter it here.</small></div><span class="qa-bg">${icon('lifebuoy')}</span></button>
+        <button class="qa" id="qaConnect"><div class="qi c2">${icon('link')}</div><div><b>Connect To A Computer</b><small>Use a Partner ID and access code or password.</small></div><span class="qa-bg">${icon('link')}</span></button>
       </div>
       <div id="updSlot"></div>
       <div id="helpSlot"></div>
@@ -298,6 +342,7 @@
   }
   function homeLists() {
     if (!$('sessList')) return;
+    if ($('heroOnline')) { const n = devices.filter(d => d.id !== st.deviceId && d.online).length; $('heroOnline').lastElementChild.textContent = n === 1 ? '1 Other Computer Online' : `${n} Other Computers Online`; $('heroOnline').style.display = n ? '' : 'none'; }
     $('sessList').innerHTML = st.activeSessions.length ? st.activeSessions.map(s => `<div class="row"><div class="ico">${icon(s.role === 'host' ? 'shield' : 'monitor')}</div>
       <div class="meta"><b>${s.role === 'host' ? `${esc(s.peer.user || s.peer.name)} is controlling this computer` : `Controlling ${esc(s.peer.name)}`}</b><small>ID ${fmtId(s.peer.deviceId)} · <span data-since="${s.start}">${fmtDur(Date.now() - s.start)}</span></small></div>
       <div class="acts">${s.role === 'operator' ? `<button class="btn sm" data-focus="${s.id}">Open</button>` : ''}<button class="btn sm danger" data-end="${s.id}">${s.role === 'host' ? 'End Access' : 'Disconnect'}</button></div></div>`).join('')
