@@ -64,6 +64,19 @@ jobs:
       - name: Build installer
         working-directory: app
         run: npm run dist:ci
+      - name: Test - the packaged app itself can control this computer
+        shell: powershell
+        working-directory: app
+        run: |
+          $out = "$env:RUNNER_TEMP\selftest.json"
+          $env:CR_SELFTEST_OUT = $out
+          $p = Start-Process -FilePath "dist\win-unpacked\Carbon Remote.exe" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "App self-test timed out" }
+          $r = Get-Content $out -Raw
+          Write-Host "App self-test: $r"
+          $log = Get-ChildItem "$env:APPDATA\Carbon Remote\logs" -Filter *.log -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($log) { Get-Content $log.FullName -Tail 30 }
+          if (($r | ConvertFrom-Json).ok -ne $true) { throw "Packaged app could not control the mouse" }
       - name: Check the installer contains the new helper
         shell: bash
         working-directory: app

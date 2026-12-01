@@ -56,7 +56,7 @@
   function info() {
     return { monitors: sources.map((s, i) => ({ index: i, name: s.name, width: s.width, height: s.height, primary: s.primary })),
       current: sources.indexOf(current), allowControl: settings.allowControl, allowFileTransfer: settings.allowFileTransfer,
-      syncClipboard: settings.syncClipboard, platform: S.platform, quality, inputStatus };
+      syncClipboard: settings.syncClipboard, platform: S.platform, version: S.version, quality, inputStatus };
   }
   async function applyQuality() {
     if (!sender) return;

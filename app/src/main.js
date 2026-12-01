@@ -496,7 +496,7 @@ const handlers = {
   'session:init': (_, e) => {
     const s = senderSession(e); if (!s) return null;
     return { sessionId: s.id, role: s.role, peer: s.peer, iceServers, myName: deviceName(), myId: cfg.get('deviceId'),
-      user: cfg.get('user'), settings: s.role === 'host' ? s.settings : cfg.get('settings'), start: s.start, platform: process.platform,
+      user: cfg.get('user'), settings: s.role === 'host' ? s.settings : cfg.get('settings'), start: s.start, platform: process.platform, version: VERSION,
       resumeToken: s.role === 'operator' ? s.resumeToken : undefined, startPanel: s.startPanel, test: !!process.env.CR_TEST };
   },
   'session:ready': (_, e) => {
@@ -627,6 +627,10 @@ function setupUpdates() {
       notified = true;
       if (Notification.isSupported()) { const n = new Notification({ title: 'Carbon Remote Update Ready', body: `Version ${st.version} is ready. Click here to restart and update.` }); n.on('click', () => handlers['update:install']()); n.show(); }
       idleInstall();
+      // Windows: put the fix in place right away unless someone is connected (Carbon Remote restarts itself)
+      if (process.platform === 'win32' && !sessions.size && !incoming.size) setTimeout(() => {
+        if (!sessions.size && !incoming.size && updater.state.status === 'ready') { console.log('[update] installing now', updater.state.version); updater.install(); }
+      }, 15e3);
     }
   });
   const run = () => { if (cfg.get('settings').autoUpdate !== false) updater.check({ auto: true }); };
@@ -716,6 +720,12 @@ app.whenReady().then(() => {
   }
   cfg = new Config(app.getPath('userData'));
   input = createInput(app.getPath('userData'));
+  if (process.env.CR_SELFTEST_OUT) {
+    // used by the build to prove the packaged app can really move the mouse on Windows
+    inputSelfTest().then(r => { fs.writeFileSync(process.env.CR_SELFTEST_OUT, JSON.stringify(r)); input.stop(); app.exit(r.ok ? 0 : 1); },
+      e => { fs.writeFileSync(process.env.CR_SELFTEST_OUT, JSON.stringify({ ok: false, error: String(e) })); app.exit(1); });
+    return;
+  }
   newAccessCode();
   nativeTheme.themeSource = cfg.get('theme') || 'system';
   { const u = process.argv.find(a => /^carbon-remote:/i.test(a)); if (u) handleHelpUrl(u); }

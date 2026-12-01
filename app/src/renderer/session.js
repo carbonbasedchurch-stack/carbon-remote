@@ -426,7 +426,10 @@
       case 'info': {
         info = { ...info, ...m };
         const broken = info.inputStatus && info.inputStatus.ok === false;
-        $('viewonly').textContent = broken ? 'Remote control is not working on that computer: ' + info.inputStatus.error + ' Ask them to open Carbon Remote → Settings → Test Remote Control.'
+        // computers older than 1.4.2 don't report their version; before 1.4.1 their Windows mouse/keyboard helper was broken
+        const old = info.platform === 'win32' && !info.version;
+        $('viewonly').textContent = broken ? 'Remote control is not working on that computer: ' + info.inputStatus.error
+            + (old ? ' It may still have an older Carbon Remote: ask them to close and reopen Carbon Remote (it updates itself in about a minute), then reconnect.' : ' Ask them to open Carbon Remote → Settings → Test Remote Control.')
           : 'View Only — the other person paused remote control';
         $('viewonly').style.display = info.allowControl && !broken ? 'none' : 'block';
         if (!info.allowControl) releaseAll();
