@@ -67,7 +67,7 @@
     let b = document.getElementById('statusbar');
     if (!b) { b = document.createElement('div'); b.id = 'statusbar'; document.querySelector('.app').appendChild(b); }
     const live = st.activeSessions.length;
-    b.innerHTML = `<span class="dot ${st.online ? 'on' : ''}"></span>${st.online ? (live ? `In A Remote Session (${live})` : 'Ready To Connect · Secure Connection') : 'Connecting To The Carbon Remote Server…'}<span class="sp">End-to-end encrypted · v${esc(st.version)}</span>`;
+    b.innerHTML = `<span class="dot ${st.online ? 'on' : ''}"></span>${st.online ? (live ? `In A Remote Session (${live})` : 'Ready To Connect · Secure Connection') : 'Connecting To The Carbon Remote Server…'}<span class="sp">End-to-end encrypted · v${esc(st.uiVersion || st.version)}</span>`;
   }
   function foot() {
     statusBar();
@@ -82,15 +82,15 @@
   // ---------------- UPDATES ----------------
   function updText(u) {
     if (!u) return 'Automatic updates work in the installed app.';
-    return { idle: 'Not checked yet.', checking: 'Checking for updates…', latest: `You have the latest version (${esc(st.version)}).`,
-      available: isMac ? `Version ${esc(u.version)} is available.` : `Version ${esc(u.version)} found. Getting it ready…`,
+    return { idle: 'Not checked yet.', checking: 'Checking for updates…', latest: `You have the latest version (${esc(st.uiVersion || st.version)}).`,
+      available: isMac ? (st.uiVersion === u.version ? `The new screens for ${esc(u.version)} are already in place. The full app download adds behind-the-scenes fixes.` : `Version ${esc(u.version)} is available.`) : `Version ${esc(u.version)} found. Getting it ready…`,
       downloading: `Downloading version ${esc(u.version)}… ${u.progress || 0}%`, ready: `Version ${esc(u.version)} is ready to install.`,
       installing: 'Installing the update…', error: 'Could not check for updates right now. It will try again later.' }[u.status] || '';
   }
   function updBanner() {
     const box = $('updSlot'); if (!box) return;
     const u = st.update;
-    const show = u && (u.status === 'ready' || (isMac && u.status === 'available'));
+    const show = u && (u.status === 'ready' || (isMac && u.status === 'available' && st.uiVersion !== u.version));
     box.innerHTML = show ? `<div class="banner info" style="justify-content:space-between;flex-wrap:wrap">
       <span style="display:flex;gap:10px;align-items:center">${icon('sparkle')} A new version of Carbon Remote (${esc(u.version)}) is ready.</span>
       <button class="btn primary sm" id="updNow">${isMac ? icon('download') + 'Download Update' : icon('refresh') + 'Restart To Update'}</button></div>` : '';
@@ -458,7 +458,7 @@
           <div style="display:flex;gap:6px;align-items:center"><span id="testRes" class="muted"></span><button class="btn" id="selfTest">Run Test</button></div></div>`}
         <div class="setting"><div><b>Troubleshooting Logs</b><small>If Carbon Based AI support asks for logs, open this folder and send the file inside.</small></div><button class="btn" id="openLogs">Open Log Folder</button></div>
         <div class="setting"><div><b>Automatic Updates</b><small>${isMac ? 'Checks for new versions and tells you when one is ready to download.' : 'New versions download in the background and install when you restart Carbon Remote (or by themselves when nobody is using it).'}</small></div>${sw('autoUpdate', s.autoUpdate !== false)}</div>
-        <div class="setting"><div><b>Version ${esc(st.version)}</b><small id="updStatus">${updText(st.update)}</small></div>
+        <div class="setting"><div><b>Version ${esc(st.uiVersion || st.version)}</b><small id="updStatus">${updText(st.update)}</small></div>
           <div style="display:flex;gap:6px">${st.update && (st.update.status === 'ready' || (isMac && st.update.status === 'available')) ? `<button class="btn primary" id="updInstall">${isMac ? 'Download Update' : 'Restart To Update'}</button>` : ''}<button class="btn" id="updCheck">Check For Updates</button></div></div>
       </section></div>`;
   }
@@ -563,6 +563,7 @@
   cr.on('devices-changed', async () => { await loadDevices(); if (view === 'home') homeLists(); if (view === 'devices') render(); });
   setInterval(() => document.querySelectorAll('[data-since]').forEach(el => el.textContent = fmtDur(Date.now() - +el.dataset.since)), 1000);
   render();
+  cr.call('ui:ok').catch(() => {});
   if (st.pendingHelpCode) getHelpModal(st.pendingHelpCode);
   else if (!st.welcomed && !st.test) welcome();
 })();
