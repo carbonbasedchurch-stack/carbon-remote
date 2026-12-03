@@ -18,7 +18,7 @@ const Updater = require('./lib/updater');
 const LiveUI = require('./lib/liveui');
 // Bump UI_API whenever the screens start using something new from this main process (new IPC calls, events,
 // preload changes). Live screen updates are only delivered to apps with the same UI_API.
-const UI_API = 2; // 2: host:pickSource (cursor-free capture), fastInput
+const UI_API = 1; // screens stay compatible with 1.4.4 cores (host:pickSource / fastInput are optional)
 
 const VERSION = require('../package.json').version;
 const ASSETS = path.join(__dirname, '..', 'assets');
@@ -210,7 +210,8 @@ function startHostSession(m) {
   input.start();
   s.psb = powerSaveBlocker.start('prevent-display-sleep');
   const wa = screen.getPrimaryDisplay().workArea;
-  const win = new BrowserWindow({ width: 560, height: 64, x: Math.round(wa.x + wa.width / 2 - 280), y: wa.y + 8,
+  // bottom-right corner, above the taskbar: away from browser tabs, title bars and menus at the top of the screen
+  const win = new BrowserWindow({ width: 560, height: 64, x: wa.x + wa.width - 560 - 12, y: wa.y + wa.height - 64 - 12,
     frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: false, minimizable: false, maximizable: false,
     title: 'Carbon Remote — Remote Session Active', icon: icon('icon.png'), transparent: false, backgroundColor: '#14112b',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false } });
@@ -527,7 +528,10 @@ const handlers = {
   'win:close': (_, e) => { const w = BrowserWindow.fromWebContents(e.sender); if (w) w.close(); },
   'win:resize': ({ width, height }, e) => {
     const w = BrowserWindow.fromWebContents(e.sender); if (!w) return;
-    const b = w.getBounds(); w.setResizable(true); w.setBounds({ x: b.x + Math.round((b.width - width) / 2), y: b.y, width, height }); w.setResizable(false);
+    const b = w.getBounds(), wa = screen.getDisplayMatching(b).workArea;
+    // keep the bottom edge where it is (the banner sits in the bottom-right corner), and stay on screen
+    const x = Math.max(wa.x, Math.min(b.x + b.width - width, wa.x + wa.width - width)), y = Math.max(wa.y, Math.min(b.y + b.height - height, wa.y + wa.height - height));
+    w.setResizable(true); w.setBounds({ x, y, width, height }); w.setResizable(false);
   },
 
   // ----- host-only -----
