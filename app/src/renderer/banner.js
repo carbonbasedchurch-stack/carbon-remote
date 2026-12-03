@@ -26,9 +26,19 @@
     const d = document.createElement('div'); d.className = 'msg ' + (who || ''); d.textContent = text; $('chat').appendChild(d); $('chat').scrollTop = 1e9;
     if (who !== 'me' && who !== 'sys' && !open) { unread++; $('badge').textContent = unread; $('badge').style.display = 'inline-flex'; }
   }
+  // Keep this bar in the bottom-right corner, above the taskbar. It is hidden from the shared picture, so at the
+  // top of the screen the person controlling kept clicking it by accident (Chrome's tabs and New Tab button).
+  function dock() {
+    try {
+      const sc = window.screen, w = window.outerWidth, h = window.outerHeight;
+      const left = sc.availLeft || 0, top = sc.availTop || 0;
+      window.moveTo(left + sc.availWidth - w - 12, top + sc.availHeight - h - 12);
+    } catch (_) {}
+  }
+  dock(); setTimeout(dock, 300); window.addEventListener('resize', () => setTimeout(dock, 30));
   function togglePanel(force) {
     open = force == null ? !open : force; document.body.classList.toggle('open', open);
-    cr.call('win:resize', { width: 560, height: open ? 520 : 64 });
+    cr.call('win:resize', { width: 560, height: open ? 520 : 64 }).then(() => setTimeout(dock, 30));
     if (open) { unread = 0; $('badge').style.display = 'none'; setTimeout(() => $('msg').focus(), 50); }
   }
   $('more').onclick = () => togglePanel();

@@ -212,7 +212,7 @@
     $('qDot').className = 'dot ' + level;
     $('qText').textContent = rtt == null ? '—' : `${rtt} ms · ${Math.round(s.fps || 0)} fps`;
     $('qual').title = `Connection: ${level || 'measuring'}\nDelay: ${rtt ?? '—'} ms\nFrame rate: ${Math.round(s.fps || 0)} fps\nData rate: ${(kbps / 1000).toFixed(1)} Mbps\nPicture: ${s.width}×${s.height}\nRoute: ${s.relay ? 'Relayed (TURN)' : 'Direct peer-to-peer'}`;
-    $('peerSub').textContent = `${s.relay ? 'Relayed' : 'Direct'} · ${fmtDur(now - S.start)}`;
+    $('peerSub').textContent = `${s.relay ? 'Relayed' : 'Direct'} · ${fmtDur(now - S.start)} · Their App ${info.version || 'Old'} · Mine ${S.version || ''}`;
   }, 1000);
 
   // ---------- files ----------
