@@ -6,6 +6,8 @@
     const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 2 });
     const control = pc.createDataChannel('control', { negotiated: true, id: 0, ordered: true });
     const files = pc.createDataChannel('files', { negotiated: true, id: 1, ordered: true });
+    // Fast lane for mouse movement: unordered and never re-sent, so a lost packet can't hold up the newest position.
+    const fast = pc.createDataChannel('fast', { negotiated: true, id: 2, ordered: false, maxRetransmits: 0 });
     files.binaryType = 'arraybuffer';
     files.bufferedAmountLowThreshold = 1 << 20;
     const pendingCandidates = [];
@@ -17,6 +19,7 @@
     pc.onconnectionstatechange = () => onState && onState(pc.connectionState, pc.iceConnectionState);
     pc.oniceconnectionstatechange = () => onState && onState(pc.connectionState, pc.iceConnectionState);
     control.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (_) { return; } onControl && onControl(m); };
+    fast.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (_) { return; } onControl && onControl(m); };
     files.onmessage = e => {
       if (typeof e.data === 'string') { let m; try { m = JSON.parse(e.data); } catch (_) { return; } onFilesMessage && onFilesMessage(m); }
       else onFilesBinary && onFilesBinary(e.data);
@@ -47,6 +50,7 @@
     }
 
     function sendControl(m) { if (control.readyState === 'open') { control.send(JSON.stringify(m)); return true; } return false; }
+    function sendFast(m) { if (fast.readyState === 'open') { fast.send(JSON.stringify(m)); return true; } return sendControl(m); }
 
     // Security code: derived from BOTH sides' DTLS certificate fingerprints. If the two screens show the same
     // code, no one (not even the server) is sitting in the middle of the encrypted connection.
@@ -80,7 +84,7 @@
       return out;
     }
 
-    return { pc, control, files, makeOffer, handleSignal, sendControl, securityCode, stats, get makingOffer() { return makingOffer; } };
+    return { pc, control, files, fast, makeOffer, handleSignal, sendControl, sendFast, securityCode, stats, get makingOffer() { return makingOffer; } };
   }
 
   // ---------- File transfer RPC (both sides) ----------

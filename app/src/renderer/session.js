@@ -6,7 +6,7 @@
   const video = $('screen'), stage = $('stage');
   let S = null, peer = null, rpc = null, info = { monitors: [], current: 0, allowControl: true, platform: 'win32' };
   let quality = 'auto', viewMode = 'fit', ended = false, lastClip = null, unread = 0, panel = null;
-  let pendingMove = null, rafQueued = false, pressed = new Set();
+  let pendingMove = null, rafQueued = false, lastMoveSent = 0, pressed = new Set();
   let badSince = 0, autoTries = 0, statsPrev = null, connectedOnce = false;
   let remotePath = '', remoteEntries = [], selected = new Set(), lastLocalDir = null;
 
@@ -129,13 +129,22 @@
     return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)), inside: x >= 0 && x <= 1 && y >= 0 && y <= 1 };
   }
   const canControl = () => peer && info.allowControl && !ended && peer.control.readyState === 'open';
-  function flushMove() { if (pendingMove) { const m = pendingMove; pendingMove = null; peer.sendControl({ t: 'in', e: [m] }); } }
-  function sendNow(ev) { const batch = []; if (pendingMove) { batch.push(pendingMove); pendingMove = null; } batch.push(ev); peer.sendControl({ t: 'in', e: batch }); }
+  // Computers on 1.4.5+ take mouse moves on the fast lane (numbered so late ones are skipped); older ones get them in order.
+  let mouseSeq = 0;
+  const seq = ev => (info.fastInput && /^(mm|md|mu)$/.test(ev.t) ? { ...ev, s: ++mouseSeq } : ev);
+  function flushMove() {
+    if (!pendingMove) return; const m = seq(pendingMove); pendingMove = null;
+    if (info.fastInput) peer.sendFast({ t: 'in', e: [m] }); else peer.sendControl({ t: 'in', e: [m] });
+  }
+  function sendNow(ev) { const batch = []; if (pendingMove) { batch.push(seq(pendingMove)); pendingMove = null; } batch.push(seq(ev)); peer.sendControl({ t: 'in', e: batch }); }
 
   video.addEventListener('mousemove', e => {
     if (!canControl()) return; const p = norm(e); if (!p || !p.inside) return;
     pendingMove = { t: 'mm', x: +p.x.toFixed(5), y: +p.y.toFixed(5) };
-    if (!rafQueued) { rafQueued = true; requestAnimationFrame(() => { rafQueued = false; flushMove(); }); }
+    // send the first move right away, then at most one per ~8 ms (no waiting for the next screen refresh)
+    const now = performance.now();
+    if (now - lastMoveSent >= 8) { lastMoveSent = now; flushMove(); }
+    else if (!rafQueued) { rafQueued = true; setTimeout(() => { rafQueued = false; lastMoveSent = performance.now(); flushMove(); }, 8 - (now - lastMoveSent)); }
   });
   let cmdAsCtrl = true; try { cmdAsCtrl = localStorage.getItem('cr_cmdAsCtrl') !== '0'; } catch (_) {}
   // On a Mac controlling Windows: the Command key acts as Ctrl (Cmd+C = Ctrl+C), like other remote tools.

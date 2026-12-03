@@ -45,25 +45,40 @@
   $('compose').onsubmit = e => { e.preventDefault(); const t = $('msg').value.trim(); if (!t) return; peer.sendControl({ t: 'chat', text: t }); addMsg(t, 'me'); $('msg').value = ''; };
 
   // ---------- screen capture ----------
+  // Share the screen WITHOUT this computer's mouse arrow: the person controlling already sees their own arrow,
+  // which moves instantly, so a second (delayed) arrow in the picture is only confusing. Falls back to the old way.
   async function capture(src) {
+    try {
+      await cr.call('host:pickSource', { sourceId: src.sourceId });
+      const s = await navigator.mediaDevices.getDisplayMedia({ audio: false, video: {
+        cursor: 'never', width: { max: src.width }, height: { max: src.height }, frameRate: { ideal: 30, max: 30 } } });
+      const track = s.getVideoTracks()[0];
+      track.contentHint = (quality === 'speed' || quality === 'auto') ? 'motion' : 'detail';
+      console.log('[capture] getDisplayMedia', JSON.stringify(track.getSettings()));
+      return s;
+    } catch (e) { console.warn('[capture] getDisplayMedia failed, using desktop capture', e && e.message); }
+    return captureDesktop(src);
+  }
+  async function captureDesktop(src) {
     const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: {
       chromeMediaSource: 'desktop', chromeMediaSourceId: src.sourceId,
       maxWidth: src.width, maxHeight: src.height, minWidth: Math.min(640, src.width), maxFrameRate: 30, minFrameRate: 5 } } });
     const track = s.getVideoTracks()[0];
-    track.contentHint = quality === 'speed' ? 'motion' : 'detail';
+    track.contentHint = (quality === 'speed' || quality === 'auto') ? 'motion' : 'detail';
     return s;
   }
   function info() {
     return { monitors: sources.map((s, i) => ({ index: i, name: s.name, width: s.width, height: s.height, primary: s.primary })),
       current: sources.indexOf(current), allowControl: settings.allowControl, allowFileTransfer: settings.allowFileTransfer,
-      syncClipboard: settings.syncClipboard, platform: S.platform, version: S.version, quality, inputStatus };
+      syncClipboard: settings.syncClipboard, platform: S.platform, version: S.version, quality, inputStatus, fastInput: !!S.fastInput };
   }
   async function applyQuality() {
     if (!sender) return;
     const presets = {
-      auto: { maxBitrate: 12_000_000, maxFramerate: 30, scale: 1, pref: 'balanced', hint: 'detail' },
+      // Automatic favours smooth, low-delay movement: a huge bitrate on an ordinary home connection builds a queue (= delay).
+      auto: { maxBitrate: 5_000_000, maxFramerate: 30, scale: 1, pref: 'maintain-framerate', hint: 'motion' },
       high: { maxBitrate: 16_000_000, maxFramerate: 30, scale: 1, pref: 'maintain-resolution', hint: 'detail' },
-      balanced: { maxBitrate: 4_000_000, maxFramerate: 24, scale: 1, pref: 'balanced', hint: 'detail' },
+      balanced: { maxBitrate: 4_000_000, maxFramerate: 30, scale: 1, pref: 'balanced', hint: 'detail' },
       speed: { maxBitrate: 1_200_000, maxFramerate: 20, scale: 1.5, pref: 'maintain-framerate', hint: 'motion' },
     };
     const q = presets[quality] || presets.auto;
