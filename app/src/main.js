@@ -212,13 +212,15 @@ function startHostSession(m) {
   const wa = screen.getPrimaryDisplay().workArea;
   // bottom-right corner, above the taskbar: away from browser tabs, title bars and menus at the top of the screen
   const win = new BrowserWindow({ width: 560, height: 64, x: wa.x + wa.width - 560 - 12, y: wa.y + wa.height - 64 - 12,
-    frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: false, minimizable: false, maximizable: false,
+    frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: false, minimizable: false, maximizable: false, show: false,
     title: 'Carbon Remote — Remote Session Active', icon: icon('icon.png'), transparent: false, backgroundColor: '#14112b',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false } });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setVisibleOnAllWorkspaces(true);
   if (process.platform === 'win32') win.setContentProtection(true); // keep the banner out of the shared picture
   win.loadFile(path.join(R(), 'banner.html'), { query: { session: s.id } });
+  // show WITHOUT taking the keyboard: otherwise the controller's first keystrokes went into this (hidden) bar
+  win.once('ready-to-show', () => { if (!win.isDestroyed()) win.showInactive(); });
   win.on('close', e => { if (sessions.has(s.id)) { e.preventDefault(); endSession(s.id, 'host-ended'); } });
   s.win = win;
   s.inputStatus = { pending: true };
@@ -283,6 +285,10 @@ function openOperatorSession(res, existingWin) {
   cfg.addRecent(res.peer.deviceId, res.peer.name);
   cfg.addHistory({ id: s.id, role: 'operator', peerId: res.peer.deviceId, peerName: res.peer.name, start: new Date().toISOString(), end: null, reason: null });
   let win = existingWin;
+  // reuse a leftover "Session Ended" window for this same computer instead of leaving it open behind the new one
+  if (!win) win = BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && w._isSession && w._lastPeer && w._lastPeer.deviceId === res.peer.deviceId
+    && ![...sessions.values()].some(x => x.win === w));
+  if (win && !existingWin) { win.show(); win.focus(); }
   if (!win) {
     win = new BrowserWindow({ width: 1366, height: 860, minWidth: 720, minHeight: 480, title: `${res.peer.name} — Carbon Remote`,
       icon: icon('icon.png'), backgroundColor: '#0d0b1a', show: false, autoHideMenuBar: true,
@@ -313,6 +319,7 @@ function finishSession(s, reason, local) {
   cfg.updateHistory(s.id, { end: new Date().toISOString(), reason });
   if (s.role === 'host') {
     input.releaseAll();
+    restorePointer(s);
     if (s.psb != null) powerSaveBlocker.stop(s.psb);
     if (s.resumeToken) {
       if (reason === 'host-ended') resumeTokens.delete(s.resumeToken);
@@ -542,7 +549,7 @@ const handlers = {
   'host:setting': ({ key, value }, e) => {
     const s = senderSession(e); if (!s || s.role !== 'host') return;
     if (['allowControl', 'allowFileTransfer', 'syncClipboard'].includes(key)) s.settings[key] = !!value;
-    if (key === 'allowControl' && !value) input.releaseAll();
+    if (key === 'allowControl' && !value) { input.releaseAll(); restorePointer(s); }
     return s.settings;
   },
   'host:input': ({ events }, e) => {
@@ -555,6 +562,8 @@ const handlers = {
       passThroughBanner(s, ev, d);
       injectEvent(ev, d);
     }
+    s.lastInjectAt = Date.now();
+    remotePointer(s, true);
   },
   'host:combo': async ({ name }, e) => {
     const s = senderSession(e); if (!s || s.role !== 'host' || !s.settings.allowControl) return { ok: false, note: 'Control is paused on the remote computer.' };
@@ -625,6 +634,31 @@ function passThroughBanner(s, ev, d) {
     s.bannerPassThrough = false;
   }, 1500);
 }
+
+// ONE ARROW: while the other person is controlling, this computer's own pointer is made invisible, so the shared
+// picture has no second (delayed) arrow: they see only their own arrow, which moves instantly. Their arrow takes the
+// shape of the pointer here (text cursor, hand on links...). The moment the person HERE moves the mouse themselves,
+// their pointer comes back for a few seconds. Restored when the session ends or Carbon Remote starts/quits.
+const SHAPES = { 32512: 'default', 32513: 'text', 32514: 'wait', 32515: 'crosshair', 32516: 'default', 32642: 'nwse-resize', 32643: 'nesw-resize',
+  32644: 'ew-resize', 32645: 'ns-resize', 32646: 'move', 32648: 'not-allowed', 32649: 'pointer', 32650: 'progress', 32651: 'help' };
+function remotePointer(s, operatorActive) {
+  if ((process.platform !== 'win32' && !process.env.CR_TEST_POINTER) || !s.settings.allowControl) return;
+  if (operatorActive && Date.now() > (s.localActiveUntil || 0) && !s.pointerHidden) { input.hideCursor(); s.pointerHidden = true; }
+  if (s.pointerTimer) return;
+  s.pointerTimer = setInterval(async () => {
+    if (!sessions.has(s.id)) { clearInterval(s.pointerTimer); return; }
+    // did the person here move the mouse? (the pointer moved while the other person sent nothing for a moment)
+    const p = screen.getCursorScreenPoint(), lp = s.lastPoll; s.lastPoll = p;
+    if (lp && Date.now() - (s.lastInjectAt || 0) > 400 && Math.abs(p.x - lp.x) + Math.abs(p.y - lp.y) > 4) {
+      s.localActiveUntil = Date.now() + 3000;
+      if (s.pointerHidden) { input.showCursor(); s.pointerHidden = false; }
+    }
+    // tell the other side which pointer shape to show
+    const id = await input.cursorShape();
+    if (id != null) { const shape = SHAPES[id] || 'default'; if (shape !== s.pointerShape) { s.pointerShape = shape; emit(s.win, 'pointer-shape', shape); } }
+  }, 120);
+}
+function restorePointer(s) { if (s.pointerTimer) clearInterval(s.pointerTimer); s.pointerTimer = null; if (s.pointerHidden || process.platform === 'win32' || process.env.CR_TEST_POINTER) input.showCursor(); s.pointerHidden = false; }
 
 function injectEvent(ev, d) {
   const toPoint = () => {
@@ -805,7 +839,8 @@ app.whenReady().then(() => {
   const hiddenAfterUpdate = !!cfg.get('startHiddenOnce'); if (hiddenAfterUpdate) cfg.set('startHiddenOnce', false);
   if ((!startHidden && !hiddenAfterUpdate) || pendingHelpCode) showMain();
   // Windows: pre-warm the input helper so the first click in a session is instant
-  if (process.platform === 'win32') setTimeout(() => input.start(), 3000);
+  // (also puts this computer's normal pointer back, in case Carbon Remote closed unexpectedly during a session)
+  if (process.platform === 'win32') setTimeout(() => { input.start(); input.showCursor(); }, 3000);
   // keep free-tier servers awake while the app is running
   setInterval(() => { fetch(cfg.get('serverUrl').replace(/\/+$/, '') + '/health').catch(() => {}); }, 10 * 60e3);
 });
