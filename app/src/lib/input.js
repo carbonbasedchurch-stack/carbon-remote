@@ -21,6 +21,37 @@ public static class CRInput {
   [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
   [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
   [DllImport("sas.dll")] static extern void SendSAS(bool asUser);
+  [DllImport("user32.dll")] static extern bool SetSystemCursor(IntPtr cur, uint id);
+  [DllImport("user32.dll")] static extern IntPtr CreateCursor(IntPtr inst, int hx, int hy, int w, int h, byte[] andMask, byte[] xorMask);
+  [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, IntPtr pv, uint winIni);
+  [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr inst, IntPtr name);
+  [StructLayout(LayoutKind.Sequential)] struct POINT { public int x; public int y; }
+  [StructLayout(LayoutKind.Sequential)] struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT pt; }
+  [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO ci);
+  // standard Windows pointer shapes (arrow, text, busy, cross, up, 4 resize, move, no, hand, busy+arrow, help)
+  static readonly uint[] CURSOR_IDS = { 32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651 };
+  static Dictionary<IntPtr, uint> shapeOf = null;
+  static bool cursorHidden = false;
+  static void InitShapes() {
+    if (shapeOf != null) return;
+    shapeOf = new Dictionary<IntPtr, uint>();
+    foreach (uint cid in CURSOR_IDS) { IntPtr h = LoadCursor(IntPtr.Zero, new IntPtr(cid)); if (h != IntPtr.Zero && !shapeOf.ContainsKey(h)) shapeOf[h] = cid; }
+  }
+  static void HideCursor() {
+    if (cursorHidden) return;
+    InitShapes();
+    byte[] and = new byte[128], xor = new byte[128];
+    for (int i = 0; i < and.Length; i++) and[i] = 0xFF;
+    foreach (uint id in CURSOR_IDS) { IntPtr blank = CreateCursor(IntPtr.Zero, 0, 0, 32, 32, and, xor); if (blank != IntPtr.Zero) SetSystemCursor(blank, id); }
+    cursorHidden = true;
+  }
+  static void ShowCursor() { SystemParametersInfo(0x0057, 0, IntPtr.Zero, 0); cursorHidden = false; } // SPI_SETCURSORS: reload the user's pointers
+  static string CursorShape() {
+    InitShapes();
+    CURSORINFO ci = new CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+    if (!GetCursorInfo(ref ci)) return "CUR 0";
+    uint shape; return "CUR " + (shapeOf.TryGetValue(ci.hCursor, out shape) ? shape : 0);
+  }
   static HashSet<ushort> down = new HashSet<ushort>();
   static int fails = 0, sent = 0, lastErr = 0;
   static HashSet<int> btnDown = new HashSet<int>();
@@ -63,6 +94,9 @@ public static class CRInput {
       case "K": Key((ushort)int.Parse(p[1]), p[2] == "1", p[3] == "1"); return null;
       case "C": Uni((ushort)int.Parse(p[1]), p[2] == "1"); return null;
       case "E": return "DIAG " + sent + " " + fails + " " + lastErr;
+      case "H": HideCursor(); return null;
+      case "V": ShowCursor(); return null;
+      case "Q": return CursorShape();
       case "S": try { SendSAS(false); return "SAS OK"; } catch (Exception e) { return "SAS FAIL " + e.GetType().Name; }
       case "R": {
         foreach (ushort vk in new List<ushort>(down)) Key(vk, false, false);
@@ -95,7 +129,7 @@ while ($true) {
   try { $r = [CRInput]::Handle($l); if ($r) { [Console]::Out.WriteLine($r); [Console]::Out.Flush() } }
   catch { [Console]::Out.WriteLine("ERR " + $_.Exception.Message); [Console]::Out.Flush() }
 }`;
-const CS_VERSION = 5;
+const CS_VERSION = 6;
 
 class WinInput {
   constructor(dataDir) { this.dataDir = dataDir; this.proc = null; this.ready = false; this.queue = []; this.waiters = []; this.lastError = ''; this.readyWaiters = []; }
@@ -128,6 +162,7 @@ class WinInput {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         if (line.startsWith('REBUILD')) { console.warn('[input] bundled helper unusable, compiling from source:', line); this.needRebuild = true; }
         else if (line === 'READY') { this.ready = true; for (const q of this.queue) this.proc.stdin.write(q + '\n'); this.queue = []; this.readyWaiters.splice(0).forEach(w => w(true)); }
+        else if (line.startsWith('CUR ')) { const cb = this.onShape; this.onShape = null; if (cb) cb(+line.slice(4) || 0); }
         else if (line.startsWith('SAS') || line.startsWith('DIAG')) { const w = this.waiters.shift(); if (w) w(line); }
         else if (line.startsWith('ERR')) { this.lastCmdError = line.slice(4); console.error('[input]', line); }
         else if (line) console.log('[input]', line);
@@ -177,7 +212,13 @@ class WinInput {
     const m = /DIAG (\d+) (\d+) (\d+)/.exec(r || ''); return m ? { sent: +m[1], fails: +m[2], lastError: +m[3] } : null;
   }
   releaseAll() { this.write('R'); }
-  stop() { if (this.proc) { try { this.proc.stdin.end(); this.proc.kill(); } catch (_) {} this.proc = null; } }
+  // Hide this computer's pointer while someone is controlling it, so they see only their own (instant) arrow.
+  hideCursor() { if (this.ready) this.write('H'); }
+  showCursor() { if (this.proc) this.write('V'); }
+  // Which standard pointer shape is showing (0 = a program's own pointer); resolves null if the helper is busy.
+  cursorShape() { if (!this.ready || this.onShape) return Promise.resolve(null);
+    return new Promise(res => { const t = setTimeout(() => { this.onShape = null; res(null); }, 1000); this.onShape = v => { clearTimeout(t); res(v); }; this.write('Q'); }); }
+  stop() { if (this.proc) { try { this.proc.stdin.write('V\n'); this.proc.stdin.end(); setTimeout(() => { try { this.proc && this.proc.kill(); } catch (_) {} this.proc = null; }, 300); } catch (_) { this.proc = null; } } }
 }
 
 class XdoInput {
@@ -198,11 +239,15 @@ class XdoInput {
     this.run([down ? 'keydown' : 'keyup', k]);
   }
   async combo(name) { const s = XCOMBOS[name]; if (!s) return { ok: false }; this.run(['key', s.join('+')]); return { ok: true }; }
+  // (CR_TEST_POINTER: automated tests on Linux record these instead)
+  hideCursor() { if (process.env.CR_TEST_POINTER) console.log('[pointer] HIDE'); }
+  showCursor() { if (process.env.CR_TEST_POINTER) console.log('[pointer] SHOW'); }
+  cursorShape() { return Promise.resolve(process.env.CR_TEST_POINTER ? 32513 : null); }
   releaseAll() { for (const k of this.pressed) this.run(['keyup', k]); for (const b of this.buttons) this.run(['mouseup', String(b)]); this.pressed.clear(); this.buttons.clear(); }
   stop() {}
 }
 
-class NoInput { waitReady() { return Promise.resolve(false); } start() {} move() {} button() {} wheel() {} key() {} async combo() { return { ok: false, note: 'Remote control is not supported on this operating system yet.' }; } releaseAll() {} stop() {} }
+class NoInput { waitReady() { return Promise.resolve(false); } start() {} move() {} button() {} wheel() {} key() {} async combo() { return { ok: false, note: 'Remote control is not supported on this operating system yet.' }; } releaseAll() {} hideCursor() {} showCursor() {} cursorShape() { return Promise.resolve(null); } stop() {} }
 
 module.exports = function createInput(dataDir) {
   if (process.platform === 'win32') return new WinInput(dataDir);
