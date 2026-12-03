@@ -212,7 +212,8 @@
     $('qDot').className = 'dot ' + level;
     $('qText').textContent = rtt == null ? '—' : `${rtt} ms · ${Math.round(s.fps || 0)} fps`;
     $('qual').title = `Connection: ${level || 'measuring'}\nDelay: ${rtt ?? '—'} ms\nFrame rate: ${Math.round(s.fps || 0)} fps\nData rate: ${(kbps / 1000).toFixed(1)} Mbps\nPicture: ${s.width}×${s.height}\nRoute: ${s.relay ? 'Relayed (TURN)' : 'Direct peer-to-peer'}`;
-    $('peerSub').textContent = `${s.relay ? 'Relayed' : 'Direct'} · ${fmtDur(now - S.start)} · Their App ${info.version || 'Old'} · Mine ${S.version || ''}`;
+    $('peerSub').textContent = `${s.relay ? 'Relayed' : 'Direct'} · ${fmtDur(now - S.start)} · v${info.version || '?'}`;
+    $('peerSub').title = `Their Carbon Remote: ${info.version || 'older than 1.4.2'}\nYour Carbon Remote: ${S.version || '?'}`;
   }, 1000);
 
   // ---------- files ----------
@@ -444,6 +445,8 @@
         if (!info.allowControl) releaseAll();
         break;
       }
+      case 'pointer': { const ok = /^(default|text|wait|crosshair|nwse-resize|nesw-resize|ew-resize|ns-resize|move|not-allowed|pointer|progress|help)$/.test(m.shape);
+        video.style.cursor = ok ? m.shape : 'default'; break; }
       case 'chat': addMsg(String(m.text || '')); break;
       case 'clip': if (typeof m.text === 'string') { lastClip = m.text; cr.call('clip:write', { text: m.text }); } break;
       case 'comboResult': { comboWait.delete(m.id); if (m.note) toast(m.note, 5000); else if (!m.ok) toast('That key combination could not be sent.'); break; }

@@ -55,26 +55,14 @@
   $('compose').onsubmit = e => { e.preventDefault(); const t = $('msg').value.trim(); if (!t) return; peer.sendControl({ t: 'chat', text: t }); addMsg(t, 'me'); $('msg').value = ''; };
 
   // ---------- screen capture ----------
-  // Share the screen WITHOUT this computer's mouse arrow: the person controlling already sees their own arrow,
-  // which moves instantly, so a second (delayed) arrow in the picture is only confusing. Falls back to the old way.
-  async function capture(src) {
-    try {
-      await cr.call('host:pickSource', { sourceId: src.sourceId });
-      const s = await navigator.mediaDevices.getDisplayMedia({ audio: false, video: {
-        cursor: 'never', width: { max: src.width }, height: { max: src.height }, frameRate: { ideal: 30, max: 30 } } });
-      const track = s.getVideoTracks()[0];
-      track.contentHint = (quality === 'speed' || quality === 'auto') ? 'motion' : 'detail';
-      console.log('[capture] getDisplayMedia', JSON.stringify(track.getSettings()));
-      return s;
-    } catch (e) { console.warn('[capture] getDisplayMedia failed, using desktop capture', e && e.message); }
-    return captureDesktop(src);
-  }
+  // (this computer's own pointer is made invisible during control by the app core, so there is one arrow)
+  const capture = src => captureDesktop(src);
   async function captureDesktop(src) {
     const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: {
       chromeMediaSource: 'desktop', chromeMediaSourceId: src.sourceId,
       maxWidth: src.width, maxHeight: src.height, minWidth: Math.min(640, src.width), maxFrameRate: 30, minFrameRate: 5 } } });
     const track = s.getVideoTracks()[0];
-    track.contentHint = (quality === 'speed' || quality === 'auto') ? 'motion' : 'detail';
+    track.contentHint = quality === 'speed' ? 'motion' : 'detail';
     return s;
   }
   function info() {
@@ -85,8 +73,8 @@
   async function applyQuality() {
     if (!sender) return;
     const presets = {
-      // Automatic favours smooth, low-delay movement: a huge bitrate on an ordinary home connection builds a queue (= delay).
-      auto: { maxBitrate: 5_000_000, maxFramerate: 30, scale: 1, pref: 'maintain-framerate', hint: 'motion' },
+      // Automatic: sharp text first, and the connection's own speed control keeps the delay low.
+      auto: { maxBitrate: 8_000_000, maxFramerate: 30, scale: 1, pref: 'balanced', hint: 'detail' },
       high: { maxBitrate: 16_000_000, maxFramerate: 30, scale: 1, pref: 'maintain-resolution', hint: 'detail' },
       balanced: { maxBitrate: 4_000_000, maxFramerate: 30, scale: 1, pref: 'balanced', hint: 'detail' },
       speed: { maxBitrate: 1_200_000, maxFramerate: 20, scale: 1.5, pref: 'maintain-framerate', hint: 'motion' },
@@ -154,6 +142,8 @@
     if (!r.ok) { sysMsg('Remote control could not start on this computer: ' + r.error + ' They can still see the screen.'); togglePanel(true); }
   });
   cr.on('signal', d => peer.handleSignal(d).catch(e => console.error('signal', e)));
+  // pointer shape here (text cursor, hand on links...) so the other person's own arrow can match it
+  cr.on('pointer-shape', shape => peer.sendControl({ t: 'pointer', shape }));
 
   try {
     sources = await cr.call('host:sources');
