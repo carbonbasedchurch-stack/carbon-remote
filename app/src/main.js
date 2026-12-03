@@ -1,6 +1,6 @@
 // Carbon Remote — Electron main process
 const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, desktopCapturer, screen, clipboard, dialog,
-  Notification, shell, powerSaveBlocker, nativeTheme } = require('electron');
+  Notification, shell, powerSaveBlocker, nativeTheme, session: electronSession } = require('electron');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
@@ -18,7 +18,7 @@ const Updater = require('./lib/updater');
 const LiveUI = require('./lib/liveui');
 // Bump UI_API whenever the screens start using something new from this main process (new IPC calls, events,
 // preload changes). Live screen updates are only delivered to apps with the same UI_API.
-const UI_API = 1;
+const UI_API = 2; // 2: host:pickSource (cursor-free capture), fastInput
 
 const VERSION = require('../package.json').version;
 const ASSETS = path.join(__dirname, '..', 'assets');
@@ -503,7 +503,7 @@ const handlers = {
     const s = senderSession(e); if (!s) return null;
     return { sessionId: s.id, role: s.role, peer: s.peer, iceServers, myName: deviceName(), myId: cfg.get('deviceId'),
       user: cfg.get('user'), settings: s.role === 'host' ? s.settings : cfg.get('settings'), start: s.start, platform: process.platform, version: VERSION,
-      resumeToken: s.role === 'operator' ? s.resumeToken : undefined, startPanel: s.startPanel, test: !!process.env.CR_TEST };
+      resumeToken: s.role === 'operator' ? s.resumeToken : undefined, startPanel: s.startPanel, test: !!process.env.CR_TEST, fastInput: true };
   },
   'session:ready': (_, e) => {
     const s = senderSession(e); if (!s) return;
@@ -532,6 +532,8 @@ const handlers = {
 
   // ----- host-only -----
   'host:sources': () => captureSources(),
+  // the next getDisplayMedia() call from the banner shares this screen (used for capture without the mouse arrow)
+  'host:pickSource': ({ sourceId }) => { pickedSourceId = String(sourceId || ''); return { ok: true }; },
   'host:display': ({ displayId }, e) => { const s = senderSession(e); if (s && s.role === 'host') s.displayId = displayId; },
   'host:setting': ({ key, value }, e) => {
     const s = senderSession(e); if (!s || s.role !== 'host') return;
@@ -543,7 +545,12 @@ const handlers = {
     const s = senderSession(e); if (!s || s.role !== 'host' || !s.settings.allowControl) return;
     const displays = screen.getAllDisplays();
     const d = displays.find(x => x.id === s.displayId) || screen.getPrimaryDisplay();
-    for (const ev of events) injectEvent(ev, d);
+    for (const ev of events) {
+      // Mouse moves can arrive out of order on the fast input channel: skip any that are older than the last mouse event.
+      if (ev.s != null) { if (ev.t === 'mm' && ev.s < (s.lastMouseSeq || 0)) continue; s.lastMouseSeq = Math.max(s.lastMouseSeq || 0, ev.s); }
+      passThroughBanner(s, ev, d);
+      injectEvent(ev, d);
+    }
   },
   'host:combo': async ({ name }, e) => {
     const s = senderSession(e); if (!s || s.role !== 'host' || !s.settings.allowControl) return { ok: false, note: 'Control is paused on the remote computer.' };
@@ -597,6 +604,24 @@ ipcMain.handle('cr', async (e, name, payload) => {
 ipcMain.on('cr-input', (e, events) => handlers['host:input']({ events }, e));
 
 let wheelAccum = { x: 0, y: 0 };
+// The "Remote Session Active" banner is hidden from the shared picture, so the person controlling cannot see it.
+// Without this, their clicks at the top of the screen (Chrome's tabs and New Tab button) landed on the invisible
+// banner and pressed End Session. When their mouse is over the banner, let it pass through to the app underneath.
+function passThroughBanner(s, ev, d) {
+  if (ev.x == null || ev.y == null || !s.win || s.win.isDestroyed()) return;
+  const x = d.bounds.x + Math.min(1, Math.max(0, ev.x)) * d.bounds.width;
+  const y = d.bounds.y + Math.min(1, Math.max(0, ev.y)) * d.bounds.height;
+  const b = s.win.getBounds(), pad = 6;
+  const inside = x >= b.x - pad && x <= b.x + b.width + pad && y >= b.y - pad && y <= b.y + b.height + pad;
+  if (!inside) return;
+  if (!s.bannerPassThrough) { s.win.setIgnoreMouseEvents(true); s.bannerPassThrough = true; }
+  clearTimeout(s.bannerTimer);
+  s.bannerTimer = setTimeout(() => {
+    if (s.win && !s.win.isDestroyed()) s.win.setIgnoreMouseEvents(false);
+    s.bannerPassThrough = false;
+  }, 1500);
+}
+
 function injectEvent(ev, d) {
   const toPoint = () => {
     const x = d.bounds.x + Math.min(1, Math.max(0, ev.x)) * d.bounds.width;
@@ -736,8 +761,18 @@ app.on('window-all-closed', () => { if (!tray) app.quit(); });
 
 if (process.platform === 'win32') app.setAppUserModelId('com.carbonbasedai.remote');
 
+let pickedSourceId = '';
 app.whenReady().then(() => {
   setupLogging();
+  // Screen sharing for the host banner: hand getDisplayMedia() the screen the banner picked, with no picker shown.
+  try {
+    electronSession.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+      desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }).then(srcs => {
+        const src = srcs.find(x => x.id === pickedSourceId) || srcs[0];
+        callback(src ? { video: src } : {});
+      }, () => callback({}));
+    });
+  } catch (e) { console.warn('[capture] display media handler', e.message); }
   macMenus();
   if (process.platform === 'win32' && app.isPackaged) {
     // make sure Start Menu shortcut carries our AppUserModelID so Windows shows our notifications
