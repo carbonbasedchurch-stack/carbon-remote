@@ -86,6 +86,16 @@
   .empty { padding: 20px; text-align: center; color: var(--navy-muted); font-size: 13px; }
   .sec { padding: 10px 14px; font-size: 12px; color: var(--navy-muted); border-top: 1px solid #2a2550; }
   .sec b { color: #c9c0ff; font-family: Consolas, monospace; letter-spacing: 1px; font-size: 13px; }
+  .sendto { width: min(520px, 92vw); text-align: left; }
+  .sendto .st-path { display: flex; align-items: center; gap: 8px; margin: 14px 0 8px; }
+  .sendto .st-path b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; padding: 7px 10px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); color: var(--ink); }
+  .sendto .st-list { height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; padding: 4px; background: var(--surface); }
+  .sendto .st-list .muted { padding: 10px; font-size: 13px; }
+  .sendto .st-item { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 14px; color: var(--ink); }
+  .sendto .st-item:hover { background: var(--primary-soft); color: var(--on-primary-soft); }
+  .sendto .st-new { display: flex; gap: 8px; margin-top: 10px; }
+  .sendto .st-new input { flex: 1; height: 34px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--ink); padding: 0 10px; }
+  .sendto .btn:disabled { opacity: .45; cursor: default; }
 </style></head>
 <body>
   <div id="stage"><video id="screen" autoplay playsinline muted tabindex="0" aria-label="Remote computer screen"></video></div>

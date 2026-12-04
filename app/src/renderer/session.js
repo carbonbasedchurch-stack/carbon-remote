@@ -314,10 +314,62 @@
     if (r === 'extra') return items.filter(i => !clash.includes(i));
     return [];
   }
+  // "Send To" box: after picking files, choose the folder on the other computer (their Downloads to start with),
+  // open other folders, or make a new folder, then Send Here.
+  async function sendToBox(count) {
+    const picked = [...selected].map(i => remoteEntries[i]).filter(x => x && x.dir && !x.drive);
+    let start = (picked.length === 1 && picked[0].path) || remotePath;
+    if (!start) {
+      try { const r = await rpc.call('list', { path: '' }); start = (r.entries.find(x => x.dir && /^downloads$/i.test(x.name)) || {}).path || ''; } catch (_) { start = ''; }
+    }
+    return new Promise(res => {
+      const back = document.createElement('div'); back.className = 'modal-back';
+      back.innerHTML = `<div class="modal card sendto" role="dialog" aria-modal="true">
+        <h3>Send To</h3>
+        <div class="muted">${count} item${count > 1 ? 's' : ''} from this computer will go to this folder on ${esc(S.peer.name)}:</div>
+        <div class="st-path"><button class="btn sm" data-a="up" title="Up One Folder" aria-label="Up one folder">${icon('arrowUp') || '↑'}</button><b id="stPath"></b></div>
+        <div class="st-list" id="stList"></div>
+        <div class="st-new"><input id="stName" placeholder="New folder name" autocomplete="off" aria-label="New folder name"><button class="btn sm" data-a="mk">${icon('folder')}New Folder</button></div>
+        <div class="actions"><button class="btn" data-a="cancel">Cancel</button><button class="btn primary" data-a="send">${icon('upload')}Send Here</button></div></div>`;
+      document.body.appendChild(back);
+      const q = sel => back.querySelector(sel);
+      let cur = '', parent = '';
+      async function go(p) {
+        q('#stList').innerHTML = '<div class="muted">Loading…</div>';
+        try {
+          const r = await rpc.call('list', { path: p });
+          cur = r.path || ''; parent = r.parent == null ? '' : r.parent;
+          q('#stPath').textContent = cur || 'Places on the remote computer';
+          const dirs = r.entries.filter(x => x.dir && !x.hidden);
+          q('#stList').innerHTML = dirs.length ? dirs.map(x => `<div class="st-item" data-p="${esc(x.path)}">${icon(x.drive ? 'monitor' : 'folder')}<span>${esc(x.name)}</span></div>`).join('') : '<div class="muted">No folders inside. Files will go right here.</div>';
+          q('[data-a="send"]').disabled = !cur; q('[data-a="mk"]').disabled = !cur; q('[data-a="up"]').disabled = !cur;
+        } catch (e) { q('#stList').innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
+      }
+      const done = v => { back.remove(); res(v); };
+      back.addEventListener('click', async e => {
+        const it = e.target.closest('.st-item'); if (it) return go(it.dataset.p);
+        const a = e.target.closest('[data-a]'); if (!a || a.disabled) return;
+        if (a.dataset.a === 'cancel') done(null);
+        else if (a.dataset.a === 'send') done(cur);
+        else if (a.dataset.a === 'up') go(parent);
+        else if (a.dataset.a === 'mk') {
+          const name = q('#stName').value.trim().replace(/[\\/:*?"<>|]+/g, '-').replace(/^\.+/, '');
+          if (!name) { q('#stName').focus(); return toast('Type a name for the new folder.'); }
+          const np = rjoin(cur, name);
+          try { await rpc.call('mkdirp', { path: np }); q('#stName').value = ''; toast('Folder created: ' + name); go(np); }
+          catch (err) { toast('Could not create the folder: ' + err.message, 5000); }
+        }
+      });
+      q('#stName').addEventListener('keydown', e => { if (e.key === 'Enter') q('[data-a="mk"]').click(); });
+      back.addEventListener('keydown', e => { if (e.key === 'Escape') done(null); });
+      go(start);
+    });
+  }
   async function upload(paths, isFolders) {
     if (!info.allowFileTransfer) return toast('File transfer is turned off on the remote computer.');
-    if (!remotePath) return toast('Open a folder on the remote computer first (for example Desktop).');
     if (!paths || !paths.length) return;
+    const dest = await sendToBox(paths.length);
+    if (!dest) return;
     let items = [], dirs = [];
     for (const p of paths) {
       if (isFolders) {
@@ -329,11 +381,12 @@
         items.push({ local: p, name: p.split(/[\\/]/).pop(), size: st.size });
       }
     }
-    items.forEach(i => { i.target = rjoin(remotePath, i.name); });
+    items.forEach(i => { i.target = rjoin(dest, i.name); });
     const ex = items.length ? await rpc.call('stat', { paths: items.map(i => i.target) }) : {};
     items = await overwriteCheck(items, ex, 'on the remote computer');
-    for (const d of dirs) await rpc.call('mkdirp', { path: rjoin(remotePath, d) }).catch(() => {});
+    for (const d of dirs) await rpc.call('mkdirp', { path: rjoin(dest, d) }).catch(() => {});
     for (const i of items) addTransfer({ dir: 'up', name: i.name, local: i.local, remote: i.target, size: i.size });
+    if (items.length) { toast(`Sending ${items.length} file${items.length > 1 ? 's' : ''} to ${dest}`, 4000); if (panel === 'files' && dest !== remotePath) loadRemote(dest); }
     transfers.forEach(updateTransfer);
     runQueue();
   }

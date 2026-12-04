@@ -732,8 +732,8 @@ function setupUpdates() {
       if (Notification.isSupported()) { const n = new Notification({ title: 'Carbon Remote Update Ready', body: `Version ${st.version} is ready. Click here to restart and update.` }); n.on('click', () => handlers['update:install']()); n.show(); }
       idleInstall();
       // Windows: put the fix in place right away unless someone is connected (Carbon Remote restarts itself)
-      if (process.platform === 'win32' && !sessions.size && !incoming.size) setTimeout(() => {
-        if (!sessions.size && !incoming.size && updater.state.status === 'ready') { console.log('[update] installing now', updater.state.version); updater.install(); }
+      if (!sessions.size && !incoming.size) setTimeout(() => {
+        if (!sessions.size && !incoming.size && updater.state.status === 'ready') { console.log('[update] installing now', updater.state.version); handlers['update:install'](); }
       }, 15e3);
     }
   });
@@ -766,7 +766,7 @@ function loadMainUi() {
 }
 // Computers left running unattended update themselves when nobody is using Carbon Remote.
 function idleInstall() {
-  if (!updater || updater.state.status !== 'ready' || process.platform !== 'win32') return;
+  if (!updater || updater.state.status !== 'ready' || !['win32', 'darwin'].includes(process.platform)) return;
   if (sessions.size || incoming.size || (mainWin && mainWin.isVisible() && mainWin.isFocused())) return;
   if (mainWin && mainWin.isVisible()) return;
   console.log('[update] installing while idle', updater.state.version);

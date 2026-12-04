@@ -93,13 +93,13 @@
     const show = u && (u.status === 'ready' || (isMac && u.status === 'available' && st.uiVersion !== u.version));
     box.innerHTML = show ? `<div class="banner info" style="justify-content:space-between;flex-wrap:wrap">
       <span style="display:flex;gap:10px;align-items:center">${icon('sparkle')} A new version of Carbon Remote (${esc(u.version)}) is ready.</span>
-      <button class="btn primary sm" id="updNow">${isMac ? icon('download') + 'Download Update' : icon('refresh') + 'Restart To Update'}</button></div>` : '';
+      <button class="btn primary sm" id="updNow">${u.status === 'ready' ? icon('refresh') + 'Restart To Update' : icon('download') + 'Download Update'}</button></div>` : '';
     if ($('updNow')) $('updNow').onclick = doUpdate;
   }
   async function doUpdate() {
     const r = await cr.call('update:install');
     if (r && r.error) toast(r.error, 5000);
-    else if (isMac) toast('Downloading the new version. Open it and drag Carbon Remote to Applications to replace the old one.', 7000);
+    else if (r && r.opened) toast('Downloading the new version. Open it and drag Carbon Remote to Applications to replace the old one.', 7000);
     else toast('Updating… Carbon Remote will open again in a moment.', 5000);
   }
 
@@ -459,7 +459,7 @@
         <div class="setting"><div><b>Troubleshooting Logs</b><small>If Carbon Based AI support asks for logs, open this folder and send the file inside.</small></div><button class="btn" id="openLogs">Open Log Folder</button></div>
         <div class="setting"><div><b>Automatic Updates</b><small>${isMac ? 'Checks for new versions and tells you when one is ready to download.' : 'New versions download in the background and install when you restart Carbon Remote (or by themselves when nobody is using it).'}</small></div>${sw('autoUpdate', s.autoUpdate !== false)}</div>
         <div class="setting"><div><b>Version ${esc(st.uiVersion || st.version)}</b><small id="updStatus">${updText(st.update)}</small></div>
-          <div style="display:flex;gap:6px">${st.update && (st.update.status === 'ready' || (isMac && st.update.status === 'available')) ? `<button class="btn primary" id="updInstall">${isMac ? 'Download Update' : 'Restart To Update'}</button>` : ''}<button class="btn" id="updCheck">Check For Updates</button></div></div>
+          <div style="display:flex;gap:6px">${st.update && (st.update.status === 'ready' || (isMac && st.update.status === 'available')) ? `<button class="btn primary" id="updInstall">${st.update.status === 'ready' ? 'Restart To Update' : 'Download Update'}</button>` : ''}<button class="btn" id="updCheck">Check For Updates</button></div></div>
       </section></div>`;
   }
   async function setPassword() {

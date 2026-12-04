@@ -1,11 +1,12 @@
 // Automatic updates from the public GitHub releases (carbonbasedchurch-stack/carbon-remote).
 // Windows: downloads the new installer in the background, checks it, then installs silently and restarts.
-// Mac (unsigned app): can't replace itself, so it shows "Update Available" with a download button.
+// Mac: downloads the new disk image, checks it, copies the new app out of it, then swaps the app and restarts.
+//      (If the app runs from somewhere it can't replace, such as the disk image itself, it offers a download button.)
 const { app, net, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const { EventEmitter } = require('events');
 
 const REPO = 'carbonbasedchurch-stack/carbon-remote';
@@ -22,6 +23,12 @@ class Updater extends EventEmitter {
     this.file = null;
   }
   set(p) { Object.assign(this.state, p); this.emit('state', { ...this.state }); }
+  // Mac: the .app this is running from, if it can be replaced in place
+  macBundle() {
+    const b = path.resolve(app.getPath('exe'), '..', '..', '..');
+    if (!b.endsWith('.app') || b.includes('/AppTranslocation/') || b.startsWith('/Volumes/')) return null;
+    try { fs.accessSync(path.dirname(b), fs.constants.W_OK); fs.accessSync(b, fs.constants.W_OK); return b; } catch (_) { return null; }
+  }
   supported() { return !!ASSET[this.platform] && (app.isPackaged || !!process.env.CR_UPDATE_TEST); }
 
   latestVersion() {
@@ -60,7 +67,7 @@ class Updater extends EventEmitter {
       this.set({ checkedAt: Date.now() });
       if (!newer(v, this.current)) { this.set({ status: 'latest', version: v }); return this.state; }
       this.log('[update] new version', v);
-      if (this.platform === 'darwin') { this.set({ status: 'available', version: v }); return this.state; }
+      if (this.platform === 'darwin' && !this.macBundle()) { this.set({ status: 'available', version: v }); return this.state; }
       this.set({ status: 'available', version: v });
       if (auto) await this.download(v);
     } catch (e) { this.log('[update] check failed', e.message); this.set({ status: 'error', error: e.message }); }
@@ -70,7 +77,8 @@ class Updater extends EventEmitter {
   async download(v) {
     const dir = path.join(app.getPath('temp'), 'carbon-remote-update');
     fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `CarbonRemote-Setup-${v}.exe`);
+    const mac = this.platform === 'darwin';
+    const file = path.join(dir, mac ? `CarbonRemote-${v}.dmg` : `CarbonRemote-Setup-${v}.exe`);
     this.set({ status: 'downloading', version: v, progress: 0 });
     const r = await net.fetch(`https://github.com/${REPO}/releases/download/v${v}/${ASSET[this.platform]}`);
     if (!r.ok) throw new Error('Download failed (' + r.status + ')');
@@ -93,17 +101,43 @@ class Updater extends EventEmitter {
     if (got < 5e6) throw new Error('The downloaded update looks wrong.');
     fs.renameSync(file + '.part', file);
     // tidy older downloads
-    for (const f of fs.readdirSync(dir)) if (f !== path.basename(file)) fs.rmSync(path.join(dir, f), { force: true });
-    this.file = file;
+    for (const f of fs.readdirSync(dir)) if (f !== path.basename(file)) fs.rmSync(path.join(dir, f), { force: true, recursive: true });
+    this.file = mac ? this.macStage(file, dir) : file;
     this.log('[update] downloaded', v, got, 'bytes', want ? 'sha256 verified' : 'no digest published');
     this.set({ status: 'ready', progress: 100 });
   }
 
+  // Mac: copy the new app out of the disk image, ready to swap in
+  macStage(dmg, dir) {
+    const mnt = path.join(dir, 'mnt'), staged = path.join(dir, 'Carbon Remote.app');
+    fs.rmSync(staged, { recursive: true, force: true }); fs.mkdirSync(mnt, { recursive: true });
+    execFileSync('hdiutil', ['attach', dmg, '-nobrowse', '-noautoopen', '-readonly', '-mountpoint', mnt], { timeout: 120000 });
+    try { execFileSync('ditto', [path.join(mnt, 'Carbon Remote.app'), staged], { timeout: 300000 }); }
+    finally { try { execFileSync('hdiutil', ['detach', mnt, '-force'], { timeout: 60000 }); } catch (_) {} }
+    try { execFileSync('xattr', ['-dr', 'com.apple.quarantine', staged]); } catch (_) {}
+    if (!fs.existsSync(path.join(staged, 'Contents', 'MacOS', 'Carbon Remote'))) throw new Error('The downloaded update looks wrong.');
+    return staged;
+  }
+
   // Windows: run the installer silently; it replaces the app and starts it again (--force-run).
   install() {
-    if (this.platform === 'darwin') { shell.openExternal(`https://github.com/${REPO}/releases/latest/download/${ASSET.darwin}`); return false; }
+    const bundle = this.platform === 'darwin' && this.macBundle();
+    if (this.platform === 'darwin' && (!bundle || this.state.status !== 'ready' || !this.file || !fs.existsSync(this.file))) {
+      shell.openExternal(`https://github.com/${REPO}/releases/latest/download/${ASSET.darwin}`); return false;
+    }
     if (this.state.status !== 'ready' || !this.file || !fs.existsSync(this.file)) return false;
     this.set({ status: 'installing' });
+    if (bundle) {
+      // after this app quits: swap in the new app (put the old one back if anything fails), then open it again
+      const sh = `case "$2" in /*.app) ;; *) exit 1 ;; esac
+case "$3" in /*.app) ;; *) exit 1 ;; esac
+while kill -0 "$1" 2>/dev/null; do sleep 0.5; done
+rm -rf "$2.old"
+if mv "$2" "$2.old" && mv "$3" "$2"; then rm -rf "$2.old"; elif [ -d "$2.old" ] && [ ! -d "$2" ]; then mv "$2.old" "$2"; fi
+open "$2" --args --updated`;
+      spawn('/bin/bash', ['-c', sh, 'cr-update', String(process.pid), bundle, this.file], { detached: true, stdio: 'ignore' }).unref();
+      return true;
+    }
     spawn(this.file, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
     return true;
   }
