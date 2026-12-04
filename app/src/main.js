@@ -228,7 +228,11 @@ function startHostSession(m) {
     if (win.isMaximized()) win.unmaximize();
     if (win.isFullScreen()) win.setFullScreen(false);
     const b = win.getBounds(), want = s.bannerSize;
-    if (b.width === want.width && b.height === want.height) return;
+    // Windows display scaling (125%, 150%) rounds sizes by a pixel or two: only act on a real change, or the bar
+    // kept resizing itself over and over and flickered
+    if (Math.abs(b.width - want.width) <= 12 && Math.abs(b.height - want.height) <= 12) return;
+    if (s.bannerFixing) return;
+    s.bannerFixing = true; setTimeout(() => { s.bannerFixing = false; }, 500);
     const wa = screen.getDisplayMatching(b).workArea;
     win.setResizable(true);
     win.setBounds({ x: wa.x + wa.width - want.width - 12, y: wa.y + wa.height - want.height - 12, width: want.width, height: want.height });
@@ -649,12 +653,21 @@ function passThroughBanner(s, ev, d) {
   const inside = x >= b.x - pad && x <= b.x + b.width + pad && y >= b.y - pad && y <= b.y + b.height + pad;
   if (!inside) return;
   // also fade it out, so it never sits in their way even where Windows still shows it in the shared picture
-  if (!s.bannerPassThrough) { s.win.setIgnoreMouseEvents(true); s.win.setOpacity(0); s.bannerPassThrough = true; }
+  clearInterval(s.bannerFade);
+  if (!s.bannerPassThrough) { s.win.setIgnoreMouseEvents(true); s.bannerPassThrough = true; }
+  if (s.win.getOpacity() !== 0) s.win.setOpacity(0);
   clearTimeout(s.bannerTimer);
+  // stay hidden a little while after their mouse leaves, then fade back in gently (no flashing on and off)
   s.bannerTimer = setTimeout(() => {
-    if (s.win && !s.win.isDestroyed()) { s.win.setIgnoreMouseEvents(false); s.win.setOpacity(1); }
-    s.bannerPassThrough = false;
-  }, 1500);
+    if (!s.win || s.win.isDestroyed()) return;
+    s.win.setIgnoreMouseEvents(false); s.bannerPassThrough = false;
+    let o = 0;
+    s.bannerFade = setInterval(() => {
+      if (!s.win || s.win.isDestroyed() || s.bannerPassThrough) { clearInterval(s.bannerFade); return; }
+      o = Math.min(1, o + 0.1); s.win.setOpacity(o);
+      if (o >= 1) clearInterval(s.bannerFade);
+    }, 30);
+  }, 3000);
 }
 
 // ONE ARROW: while the other person is controlling, this computer's own pointer is made invisible, so the shared
