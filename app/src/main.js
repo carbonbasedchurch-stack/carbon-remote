@@ -218,6 +218,25 @@ function startHostSession(m) {
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setVisibleOnAllWorkspaces(true);
   if (process.platform === 'win32') win.setContentProtection(true); // keep the banner out of the shared picture
+  // Keep it a small bar. Windows could still maximize or snap this frameless window (a double-click on the bar, or
+  // dragging it to a screen edge), and then the empty bar covered the whole screen and blocked the way.
+  s.bannerSize = { width: 560, height: 64 };
+  win.setFullScreenable(false);
+  win.on('will-resize', e => e.preventDefault());
+  const keepBannerSize = () => {
+    if (win.isDestroyed()) return;
+    if (win.isMaximized()) win.unmaximize();
+    if (win.isFullScreen()) win.setFullScreen(false);
+    const b = win.getBounds(), want = s.bannerSize;
+    if (b.width === want.width && b.height === want.height) return;
+    const wa = screen.getDisplayMatching(b).workArea;
+    win.setResizable(true);
+    win.setBounds({ x: wa.x + wa.width - want.width - 12, y: wa.y + wa.height - want.height - 12, width: want.width, height: want.height });
+    win.setResizable(false);
+  };
+  win.on('maximize', () => setTimeout(keepBannerSize, 0));
+  win.on('enter-full-screen', () => setTimeout(keepBannerSize, 0));
+  win.on('resize', () => setTimeout(keepBannerSize, 0));
   win.loadFile(path.join(R(), 'banner.html'), { query: { session: s.id } });
   // show WITHOUT taking the keyboard: otherwise the controller's first keystrokes went into this (hidden) bar
   win.once('ready-to-show', () => { if (!win.isDestroyed()) win.showInactive(); });
@@ -535,6 +554,8 @@ const handlers = {
   'win:close': (_, e) => { const w = BrowserWindow.fromWebContents(e.sender); if (w) w.close(); },
   'win:resize': ({ width, height }, e) => {
     const w = BrowserWindow.fromWebContents(e.sender); if (!w) return;
+    const hs = senderSession(e); if (hs && hs.role === 'host') hs.bannerSize = { width, height };
+    if (w.isMaximized()) w.unmaximize();
     const b = w.getBounds(), wa = screen.getDisplayMatching(b).workArea;
     // keep the bottom edge where it is (the banner sits in the bottom-right corner), and stay on screen
     const x = Math.max(wa.x, Math.min(b.x + b.width - width, wa.x + wa.width - width)), y = Math.max(wa.y, Math.min(b.y + b.height - height, wa.y + wa.height - height));
@@ -627,10 +648,11 @@ function passThroughBanner(s, ev, d) {
   const b = s.win.getBounds(), pad = 6;
   const inside = x >= b.x - pad && x <= b.x + b.width + pad && y >= b.y - pad && y <= b.y + b.height + pad;
   if (!inside) return;
-  if (!s.bannerPassThrough) { s.win.setIgnoreMouseEvents(true); s.bannerPassThrough = true; }
+  // also fade it out, so it never sits in their way even where Windows still shows it in the shared picture
+  if (!s.bannerPassThrough) { s.win.setIgnoreMouseEvents(true); s.win.setOpacity(0); s.bannerPassThrough = true; }
   clearTimeout(s.bannerTimer);
   s.bannerTimer = setTimeout(() => {
-    if (s.win && !s.win.isDestroyed()) s.win.setIgnoreMouseEvents(false);
+    if (s.win && !s.win.isDestroyed()) { s.win.setIgnoreMouseEvents(false); s.win.setOpacity(1); }
     s.bannerPassThrough = false;
   }, 1500);
 }
